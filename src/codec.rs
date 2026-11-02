@@ -392,6 +392,16 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             w.i32(ins.float_cost);
             write_nodes(w, &ins.list);
         }
+        Node::Leaders(l) => {
+            w.u8(10);
+            w.u8(match l.kind {
+                prelum_box::LeaderKind::Normal => 0,
+                prelum_box::LeaderKind::Centered => 1,
+                prelum_box::LeaderKind::Expanded => 2,
+            });
+            write_box_glue(w, &l.glue);
+            write_node(w, &l.leader);
+        }
     }
 }
 
@@ -467,6 +477,17 @@ pub(crate) fn read_node(r: &mut Reader<'_>) -> Result<Node, FormatError> {
             r.i32()?,
             r.i32()?,
         )),
+        10 => {
+            let kind = match r.u8()? {
+                0 => prelum_box::LeaderKind::Normal,
+                1 => prelum_box::LeaderKind::Centered,
+                2 => prelum_box::LeaderKind::Expanded,
+                tag => return Err(bad("a leader kind", tag)),
+            };
+            let glue = read_box_glue(r)?;
+            let leader = read_node(r)?;
+            Node::leaders(kind, glue, leader)
+        }
         tag => return Err(bad("a node", tag)),
     })
 }
