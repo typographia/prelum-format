@@ -370,6 +370,19 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             write_nodes(w, &d.post);
             write_nodes(w, &d.replace);
         }
+        Node::Ligature(l) => {
+            w.u8(8);
+            w.u16(l.font);
+            w.u32(l.ch);
+            w.i32(l.dims.width);
+            w.i32(l.dims.height);
+            w.i32(l.dims.depth);
+            w.u8(l.boundaries);
+            w.u32(u32::try_from(l.components.len()).expect("a ligature has at most 64 characters"));
+            for &c in &l.components {
+                w.u8(c);
+            }
+        }
     }
 }
 
@@ -417,6 +430,21 @@ pub(crate) fn read_node(r: &mut Reader<'_>) -> Result<Node, FormatError> {
         4 => Node::Glue(read_box_glue(r)?),
         5 => Node::Kern(r.i32()?),
         6 => Node::Penalty(r.i32()?),
+        8 => {
+            let font = r.u16()?;
+            let ch = r.u32()?;
+            let dims = prelum_box::Dimensions::new(r.i32()?, r.i32()?, r.i32()?);
+            let boundaries = r.u8()?;
+            let n = r.u32()? as usize;
+            if n > r.remaining() {
+                return Err(FormatError::Truncated);
+            }
+            let mut components = Vec::with_capacity(n);
+            for _ in 0..n {
+                components.push(r.u8()?);
+            }
+            Node::ligature(font, ch, dims, components, boundaries)
+        }
         7 => Node::Discretionary(Box::new(Discretionary {
             pre: read_nodes(r)?,
             post: read_nodes(r)?,
