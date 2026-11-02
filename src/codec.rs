@@ -383,6 +383,15 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
                 w.u8(c);
             }
         }
+        Node::Ins(ins) => {
+            w.u8(9);
+            w.u8(ins.class);
+            w.i32(ins.height);
+            write_box_glue(w, &ins.split_top);
+            w.i32(ins.split_depth);
+            w.i32(ins.float_cost);
+            write_nodes(w, &ins.list);
+        }
     }
 }
 
@@ -450,6 +459,14 @@ pub(crate) fn read_node(r: &mut Reader<'_>) -> Result<Node, FormatError> {
             post: read_nodes(r)?,
             replace: read_nodes(r)?,
         })),
+        9 => Node::ins(prelum_box::Ins::new(
+            r.u8()?,
+            read_nodes(r)?,
+            r.i32()?,
+            read_box_glue(r)?,
+            r.i32()?,
+            r.i32()?,
+        )),
         tag => return Err(bad("a node", tag)),
     })
 }
