@@ -1,0 +1,692 @@
+//! M2: the format file that \dump writes.
+//!
+//! TeX's format is a memory image of mem[] and eqtb (tex.web:23767).  Prelum has
+//! neither array, so it writes its own state instead: the interner, the macro
+//! arena, the meanings, the registers, the font table (a TFM image per font),
+//! the box registers, the hyphenation tries and the catcode table.  The result
+//! is a **cache, not a contract** (docs/07-spec.md 4.5): a release may
+//! invalidate it, and it is never readable by TeX or by pdftex.
+//!
+//! The header names the engine that wrote the file and the payload carries a
+//! checksum, so a stale or damaged cache is refused rather than half applied.
+//! The interpreter does not write the file: \dump ends the run with
+//! [Stop::Dumped] and the host decides where the bytes go, which is what keeps
+//! the engine free of a filesystem and usable from wasm.
+//!
+//! The behaviour is specified in spec/format.allium.
+
+mod bytes;
+mod codec;
+
+use prelum_box::Node;
+use prelum_expand::eqtb::{DimenPar, GluePar, IntPar, MathSize, ToksPar, MATH_FAMILIES, REGISTERS};
+use prelum_expand::{Eqtb, Font, Interaction, Interpreter, Macro};
+use prelum_font_tfm::Tfm;
+use prelum_hyphen::LANGUAGES;
+use prelum_input::{Catcode, CatcodeTable, Cs, Interner};
+
+use bytes::{fnv1a, Reader, Writer};
+
+/// The first bytes of a format file.
+pub const MAGIC: &[u8] = b"PRELUMFMT";
+
+/// The layout version.  A change to what a section holds bumps this and
+/// [ENGINE], because a file from another build is not readable.
+pub const VERSION: u32 = 1;
+
+/// The identity of the state this module writes.
+///
+/// Any change to a section -- a field added, a tag renumbered, a table resized
+/// -- MUST change this string.  It is hashed into the header, so a format
+/// written by one build is refused by another instead of being misread.
+const ENGINE: &str = "prelum 0.0.1 format 1";
+
+/// The hash of [ENGINE], which is what the header carries.
+#[must_use]
+pub fn engine_hash() -> u64 {
+    fnv1a(ENGINE.as_bytes())
+}
+
+/// Why a format file was refused.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FormatError {
+    /// The magic is not there: this is not a Prelum format.
+    NotAFormat,
+    /// The layout version is not this one.
+    Version { found: u32 },
+    /// The file was written by a different engine build.
+    Engine,
+    /// The file ends before a field does.
+    Truncated,
+    /// There are bytes after the payload.
+    Trailing,
+    /// The payload does not hash to the checksum in the header.
+    Checksum { expected: u64, found: u64 },
+    /// A section does not end where its length says.
+    Section { name: &'static str },
+    /// A value tag this version does not write.
+    BadTag { what: &'static str, tag: u8 },
+    /// A value outside the range of the table it indexes.
+    OutOfRange { what: &'static str, value: u32 },
+    /// A field that is well formed but not a value this engine can hold.
+    Malformed { what: &'static str },
+    /// A name did not get the id the file gave it.
+    Name { index: u32 },
+    /// A font's metric file could not be read back.
+    Tfm(prelum_font_tfm::TfmError),
+}
+
+impl std::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAFormat => write!(f, "not a Prelum format"),
+            Self::Version { found } => write!(f, "format version {found}, expected {VERSION}"),
+            Self::Engine => write!(f, "the format was written by a different engine"),
+            Self::Truncated => write!(f, "the format ends in the middle of a field"),
+            Self::Trailing => write!(f, "the format has bytes after its payload"),
+            Self::Checksum { expected, found } => {
+                write!(f, "checksum {found:#x}, expected {expected:#x}")
+            }
+            Self::Section { name } => write!(f, "the {name} section has the wrong length"),
+            Self::BadTag { what, tag } => write!(f, "{what} has tag {tag}"),
+            Self::OutOfRange { what, value } => write!(f, "{what} is out of range: {value}"),
+            Self::Malformed { what } => write!(f, "{what} is malformed"),
+            Self::Name { index } => write!(f, "name {index} was interned under another id"),
+            Self::Tfm(e) => write!(f, "a font has a bad metric file: {e:?}"),
+        }
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+impl From<prelum_font_tfm::TfmError> for FormatError {
+    fn from(e: prelum_font_tfm::TfmError) -> Self {
+        Self::Tfm(e)
+    }
+}
+
+// ---------------------------------------------------------------- writing
+
+/// The state of an engine, as a file.
+///
+/// Deterministic: the same state always produces the same bytes, because every
+/// table is written in slot order and nothing is keyed by a hash map.
+#[must_use]
+pub fn save(engine: &Interpreter) -> Vec<u8> {
+    let payload = payload(engine);
+    let mut out = Writer::new();
+    out.raw(MAGIC);
+    out.u32(VERSION);
+    out.u64(engine_hash());
+    out.u32(u32::try_from(payload.len()).expect("a payload is shorter than 4 GiB"));
+    out.u64(fnv1a(&payload));
+    out.raw(&payload);
+    out.finish()
+}
+
+fn payload(engine: &Interpreter) -> Vec<u8> {
+    let eqtb = engine.expander().eqtb();
+    let lexer = engine.expander().lexer();
+    let mut out = Writer::new();
+    section(&mut out, names(lexer.interner()));
+    section(&mut out, macros(eqtb));
+    section(&mut out, fonts(eqtb));
+    section(&mut out, meanings(eqtb, lexer.interner()));
+    section(&mut out, registers(eqtb));
+    section(&mut out, scalars(eqtb));
+    section(&mut out, boxes(eqtb));
+    section(&mut out, hyphenation(engine));
+    section(&mut out, catcodes(lexer));
+    out.finish()
+}
+
+fn section(out: &mut Writer, body: Writer) {
+    let body = body.finish();
+    out.u32(u32::try_from(body.len()).expect("a section is shorter than 4 GiB"));
+    out.raw(&body);
+}
+
+fn names(interner: &Interner) -> Writer {
+    let mut w = Writer::new();
+    w.u32(u32::try_from(interner.len()).expect("fewer than 4 Gi control sequences"));
+    for (_, name, single) in interner.names() {
+        w.u8(u8::from(!single));
+        w.blob(name);
+    }
+    w
+}
+
+fn macros(eqtb: &Eqtb) -> Writer {
+    let mut w = Writer::new();
+    w.u32(u32::try_from(eqtb.macro_count()).expect("fewer than 4 Gi macros"));
+    for m in eqtb.macros() {
+        let mut flags = 0u8;
+        if m.long {
+            flags |= 1;
+        }
+        if m.outer {
+            flags |= 2;
+        }
+        w.u8(flags);
+        codec::write_plain_tokens(&mut w, &m.param_text);
+        codec::write_tokens(&mut w, &m.body);
+    }
+    w
+}
+
+fn fonts(eqtb: &Eqtb) -> Writer {
+    let mut w = Writer::new();
+    w.u32(u32::try_from(eqtb.font_count()).expect("fewer than 4 Gi fonts"));
+    for i in 0..eqtb.font_count() {
+        let font = eqtb.font(u16::try_from(i).expect("fewer than 65536 fonts"));
+        match font.id {
+            Some(cs) => {
+                w.u8(1);
+                w.u32(cs.index());
+            }
+            None => w.u8(0),
+        }
+        w.blob(&font.name);
+        w.u32(u32::try_from(font.params.len()).expect("a parameter list is short"));
+        for p in &font.params {
+            w.i32(*p);
+        }
+        w.i32(font.hyphen_char);
+        w.i32(font.skew_char);
+        w.i32(font.size);
+        match &font.metrics {
+            Some(tfm) => {
+                w.u8(1);
+                w.blob(&tfm.to_bytes());
+            }
+            None => w.u8(0),
+        }
+    }
+    w
+}
+
+fn meanings(eqtb: &Eqtb, interner: &Interner) -> Writer {
+    let mut w = Writer::new();
+    w.u32(u32::try_from(interner.len()).expect("fewer than 4 Gi meanings"));
+    for (cs, _, _) in interner.names() {
+        codec::write_meaning(&mut w, &eqtb.get(cs));
+    }
+    w
+}
+
+fn registers(eqtb: &Eqtb) -> Writer {
+    let mut w = Writer::new();
+    for i in 0..REGISTERS {
+        w.i32(eqtb.count(u16::try_from(i).expect("256 registers")));
+    }
+    for i in 0..REGISTERS {
+        w.i32(eqtb.dimen(u16::try_from(i).expect("256 registers")));
+    }
+    for p in IntPar::ALL {
+        w.i32(eqtb.int_par(*p));
+    }
+    for p in DimenPar::ALL {
+        w.i32(eqtb.dimen_par(*p));
+    }
+    for p in GluePar::ALL {
+        codec::write_glue(&mut w, &eqtb.glue_par(*p));
+    }
+    for p in ToksPar::ALL {
+        codec::write_tokens(&mut w, eqtb.toks_par(*p));
+    }
+    for i in 0..REGISTERS {
+        codec::write_tokens(&mut w, eqtb.toks(u16::try_from(i).expect("256 registers")));
+    }
+    for i in 0..REGISTERS {
+        codec::write_glue(&mut w, &eqtb.skip(u16::try_from(i).expect("256 registers")));
+    }
+    for i in 0..REGISTERS {
+        codec::write_glue(
+            &mut w,
+            &eqtb.mu_skip(u16::try_from(i).expect("256 registers")),
+        );
+    }
+    codec::write_codes(&mut w, eqtb);
+    w
+}
+
+fn scalars(eqtb: &Eqtb) -> Writer {
+    let mut w = Writer::new();
+    for size in MathSize::ALL {
+        for family in 0..MATH_FAMILIES {
+            w.u16(eqtb.math_font(size, u8::try_from(family).expect("16 families")));
+        }
+    }
+    w.u16(eqtb.cur_font());
+    w.u8(match eqtb.interaction() {
+        Interaction::Batch => 0,
+        Interaction::Nonstop => 1,
+        Interaction::Scroll => 2,
+        Interaction::ErrorStop => 3,
+    });
+    w
+}
+
+fn boxes(eqtb: &Eqtb) -> Writer {
+    let mut w = Writer::new();
+    for i in 0..REGISTERS {
+        match eqtb.box_register(u16::try_from(i).expect("256 registers")) {
+            Some(node) => {
+                w.u8(1);
+                codec::write_node(&mut w, node);
+            }
+            None => w.u8(0),
+        }
+    }
+    w
+}
+
+fn hyphenation(engine: &Interpreter) -> Writer {
+    let mut w = Writer::new();
+    let tables = engine.hyphenation();
+    for lang in 0..LANGUAGES {
+        let lang = u8::try_from(lang).expect("fewer than 256 languages");
+        let patterns = tables.patterns(lang);
+        w.u32(u32::try_from(patterns.len()).expect("a pattern list is short"));
+        for (letters, values) in &patterns {
+            w.blob(letters);
+            w.blob(values);
+        }
+        let exceptions = tables.exceptions(lang);
+        w.u32(u32::try_from(exceptions.len()).expect("an exception list is short"));
+        for (word, positions) in exceptions {
+            w.blob(word);
+            w.blob(positions);
+        }
+    }
+    w
+}
+
+fn catcodes(lexer: &prelum_input::Lexer) -> Writer {
+    let mut w = Writer::new();
+    for ch in 0..=255u8 {
+        w.u8(lexer.catcodes().get(ch).as_u8());
+    }
+    match lexer.endlinechar() {
+        Some(ch) => {
+            w.u8(1);
+            w.u8(ch);
+        }
+        None => w.u8(0),
+    }
+    w
+}
+
+// ---------------------------------------------------------------- reading
+
+/// Load a format into a fresh engine.
+///
+/// The catcode table is read first, because it is what an interpreter is built
+/// from; everything else is replayed in the order the writer wrote it, so every
+/// dense id -- a control sequence, a macro, a font -- is the id it was.
+pub fn load(bytes: &[u8]) -> Result<Interpreter, FormatError> {
+    let mut r = Reader::new(bytes);
+    if r.bytes(MAGIC.len())? != MAGIC {
+        return Err(FormatError::NotAFormat);
+    }
+    let version = r.u32()?;
+    if version != VERSION {
+        return Err(FormatError::Version { found: version });
+    }
+    if r.u64()? != engine_hash() {
+        return Err(FormatError::Engine);
+    }
+    let len = r.u32()? as usize;
+    let expected = r.u64()?;
+    let payload = r.bytes(len)?;
+    if r.remaining() != 0 {
+        return Err(FormatError::Trailing);
+    }
+    let found = fnv1a(payload);
+    if found != expected {
+        return Err(FormatError::Checksum { expected, found });
+    }
+
+    let mut s = Reader::new(payload);
+    let mut s_names = s.section()?;
+    let mut s_macros = s.section()?;
+    let mut s_fonts = s.section()?;
+    let mut s_meanings = s.section()?;
+    let mut s_registers = s.section()?;
+    let mut s_scalars = s.section()?;
+    let mut s_boxes = s.section()?;
+    let mut s_hyphen = s.section()?;
+    let mut s_catcodes = s.section()?;
+    s.finish("payload")?;
+
+    let (catcodes, endline) = read_catcodes(&mut s_catcodes)?;
+    s_catcodes.finish("catcodes")?;
+    let mut engine = Interpreter::new(catcodes);
+    engine.expander_mut().lexer_mut().set_endlinechar(endline);
+
+    read_names(
+        &mut s_names,
+        engine.expander_mut().lexer_mut().interner_mut(),
+    )?;
+    s_names.finish("names")?;
+
+    let list = {
+        let (_, lexer) = engine.expander_mut().parts_mut();
+        read_macros(&mut s_macros, lexer.interner())?
+    };
+    s_macros.finish("macros")?;
+    let macro_ids = {
+        let (eqtb, _) = engine.expander_mut().parts_mut();
+        list.into_iter()
+            .map(|m| eqtb.add_macro(m))
+            .collect::<Vec<_>>()
+    };
+
+    {
+        let (eqtb, lexer) = engine.expander_mut().parts_mut();
+        read_fonts(&mut s_fonts, eqtb, lexer.interner())?;
+    }
+    s_fonts.finish("fonts")?;
+
+    {
+        let (eqtb, lexer) = engine.expander_mut().parts_mut();
+        let slots: Vec<Cs> = lexer.interner().names().map(|(cs, _, _)| cs).collect();
+        let n = s_meanings.u32()? as usize;
+        if n != slots.len() {
+            return Err(FormatError::Section { name: "meanings" });
+        }
+        for cs in slots {
+            let meaning = codec::read_meaning(&mut s_meanings, &macro_ids)?;
+            eqtb.set(cs, meaning, true);
+        }
+    }
+    s_meanings.finish("meanings")?;
+
+    {
+        let (eqtb, lexer) = engine.expander_mut().parts_mut();
+        read_registers(&mut s_registers, eqtb, lexer.interner())?;
+    }
+    s_registers.finish("registers")?;
+
+    read_scalars(&mut s_scalars, engine.expander_mut().eqtb_mut())?;
+    s_scalars.finish("scalars")?;
+
+    read_boxes(&mut s_boxes, engine.expander_mut().eqtb_mut())?;
+    s_boxes.finish("boxes")?;
+
+    read_hyphenation(&mut s_hyphen, engine.hyphenation_mut())?;
+    s_hyphen.finish("hyphenation")?;
+
+    Ok(engine)
+}
+
+fn read_names(r: &mut Reader<'_>, interner: &mut Interner) -> Result<(), FormatError> {
+    let n = r.u32()? as usize;
+    if n > r.remaining() {
+        return Err(FormatError::Truncated);
+    }
+    for i in 0..n {
+        let single = match r.u8()? {
+            0 => true,
+            1 => false,
+            tag => {
+                return Err(FormatError::BadTag {
+                    what: "a name",
+                    tag,
+                })
+            }
+        };
+        let name = r.blob()?;
+        let cs = if single {
+            match name {
+                [ch] => interner.intern_single(*ch),
+                _ => {
+                    return Err(FormatError::Malformed {
+                        what: "a control symbol",
+                    })
+                }
+            }
+        } else {
+            interner.intern_multi(name)
+        };
+        if cs.index() != u32::try_from(i).expect("fewer than 4 Gi names") {
+            return Err(FormatError::Name {
+                index: u32::try_from(i).expect("fewer than 4 Gi names"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn read_macros(r: &mut Reader<'_>, interner: &Interner) -> Result<Vec<Macro>, FormatError> {
+    let n = r.u32()? as usize;
+    if n > r.remaining() {
+        return Err(FormatError::Truncated);
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let flags = r.u8()?;
+        let param_text = codec::read_tokens(r, interner)?
+            .into_iter()
+            .map(|(token, _)| token)
+            .collect();
+        let body = codec::read_tokens(r, interner)?;
+        out.push(Macro {
+            param_text,
+            body,
+            long: flags & 1 != 0,
+            outer: flags & 2 != 0,
+        });
+    }
+    Ok(out)
+}
+
+fn read_fonts(r: &mut Reader<'_>, eqtb: &mut Eqtb, interner: &Interner) -> Result<(), FormatError> {
+    let n = r.u32()? as usize;
+    if n > r.remaining() {
+        return Err(FormatError::Truncated);
+    }
+    for i in 0..n {
+        let id = match r.u8()? {
+            0 => None,
+            1 => {
+                let index = r.u32()?;
+                Some(interner.cs(index).ok_or(FormatError::OutOfRange {
+                    what: "a font identifier",
+                    value: index,
+                })?)
+            }
+            tag => {
+                return Err(FormatError::BadTag {
+                    what: "a font",
+                    tag,
+                })
+            }
+        };
+        let name = r.blob()?.into();
+        let count = r.u32()? as usize;
+        if count > r.remaining() {
+            return Err(FormatError::Truncated);
+        }
+        let mut params = Vec::with_capacity(count);
+        for _ in 0..count {
+            params.push(r.i32()?);
+        }
+        let hyphen_char = r.i32()?;
+        let skew_char = r.i32()?;
+        let size = r.i32()?;
+        let metrics = match r.u8()? {
+            0 => None,
+            1 => {
+                let image = r.blob()?;
+                Some(Tfm::parse(image)?.at(size))
+            }
+            tag => {
+                return Err(FormatError::BadTag {
+                    what: "a font",
+                    tag,
+                })
+            }
+        };
+        let font = Font {
+            id,
+            name,
+            params,
+            hyphen_char,
+            skew_char,
+            size,
+            metrics,
+        };
+        if i == 0 {
+            *eqtb.font_mut(0) = font;
+        } else if usize::from(eqtb.add_font(font)) != i {
+            return Err(FormatError::Name {
+                index: u32::try_from(i).expect("fewer than 4 Gi fonts"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn read_registers(
+    r: &mut Reader<'_>,
+    eqtb: &mut Eqtb,
+    interner: &Interner,
+) -> Result<(), FormatError> {
+    for i in 0..REGISTERS {
+        let i = u16::try_from(i).expect("256 registers");
+        let v = r.i32()?;
+        eqtb.set_count(i, v, true);
+    }
+    for i in 0..REGISTERS {
+        let i = u16::try_from(i).expect("256 registers");
+        let v = r.i32()?;
+        eqtb.set_dimen(i, v, true);
+    }
+    for p in IntPar::ALL {
+        let v = r.i32()?;
+        eqtb.set_int_par(*p, v, true);
+    }
+    for p in DimenPar::ALL {
+        let v = r.i32()?;
+        eqtb.set_dimen_par(*p, v, true);
+    }
+    for p in GluePar::ALL {
+        let v = codec::read_glue(r)?;
+        eqtb.set_glue_par(*p, v, true);
+    }
+    for p in ToksPar::ALL {
+        let v = codec::read_tokens(r, interner)?;
+        eqtb.set_toks_par(*p, v, true);
+    }
+    for i in 0..REGISTERS {
+        let i = u16::try_from(i).expect("256 registers");
+        let v = codec::read_tokens(r, interner)?;
+        eqtb.set_toks(i, v, true);
+    }
+    for i in 0..REGISTERS {
+        let i = u16::try_from(i).expect("256 registers");
+        let v = codec::read_glue(r)?;
+        eqtb.set_skip(i, v, true);
+    }
+    for i in 0..REGISTERS {
+        let i = u16::try_from(i).expect("256 registers");
+        let v = codec::read_glue(r)?;
+        eqtb.set_mu_skip(i, v, true);
+    }
+    codec::read_codes(r, eqtb)
+}
+
+fn read_scalars(r: &mut Reader<'_>, eqtb: &mut Eqtb) -> Result<(), FormatError> {
+    for size in MathSize::ALL {
+        for family in 0..MATH_FAMILIES {
+            let font = r.u16()?;
+            eqtb.set_math_font(size, u8::try_from(family).expect("16 families"), font, true);
+        }
+    }
+    let cur = r.u16()?;
+    eqtb.set_cur_font(cur);
+    let interaction = match r.u8()? {
+        0 => Interaction::Batch,
+        1 => Interaction::Nonstop,
+        2 => Interaction::Scroll,
+        3 => Interaction::ErrorStop,
+        tag => {
+            return Err(FormatError::BadTag {
+                what: "an interaction mode",
+                tag,
+            })
+        }
+    };
+    eqtb.set_interaction(interaction);
+    Ok(())
+}
+
+fn read_boxes(r: &mut Reader<'_>, eqtb: &mut Eqtb) -> Result<(), FormatError> {
+    for i in 0..REGISTERS {
+        let i = u16::try_from(i).expect("256 registers");
+        let node: Option<Node> = match r.u8()? {
+            0 => None,
+            1 => Some(codec::read_node(r)?),
+            tag => {
+                return Err(FormatError::BadTag {
+                    what: "a box register",
+                    tag,
+                })
+            }
+        };
+        eqtb.set_box_register(i, node, true);
+    }
+    Ok(())
+}
+
+fn read_hyphenation(
+    r: &mut Reader<'_>,
+    tables: &mut prelum_hyphen::Hyphenation,
+) -> Result<(), FormatError> {
+    for lang in 0..LANGUAGES {
+        let lang = u8::try_from(lang).expect("fewer than 256 languages");
+        let n = r.u32()? as usize;
+        if n > r.remaining() {
+            return Err(FormatError::Truncated);
+        }
+        for _ in 0..n {
+            let letters = r.blob()?;
+            let values = r.blob()?;
+            tables
+                .insert_pattern(lang, letters, values)
+                .map_err(|_| FormatError::Malformed {
+                    what: "a hyphenation pattern",
+                })?;
+        }
+        let n = r.u32()? as usize;
+        if n > r.remaining() {
+            return Err(FormatError::Truncated);
+        }
+        for _ in 0..n {
+            let word = r.blob()?;
+            let positions = r.blob()?;
+            tables.insert_exception(lang, word, positions);
+        }
+    }
+    Ok(())
+}
+
+fn read_catcodes(r: &mut Reader<'_>) -> Result<(CatcodeTable, Option<u8>), FormatError> {
+    let mut table = CatcodeTable::plain();
+    for ch in 0..=255u8 {
+        let cat = Catcode::from_u8(r.u8()?).ok_or(FormatError::Malformed { what: "a catcode" })?;
+        table.set(ch, cat);
+    }
+    let endline = match r.u8()? {
+        0 => None,
+        1 => Some(r.u8()?),
+        tag => {
+            return Err(FormatError::BadTag {
+                what: "an endline character",
+                tag,
+            })
+        }
+    };
+    Ok((table, endline))
+}

@@ -1,0 +1,449 @@
+//! The value encodings: a token, a meaning, a glue, a node.
+//!
+//! Each is a one-byte tag and a fixed body, so a reader that meets a tag it does
+//! not know says so instead of shifting every following field by a byte.
+
+use prelum_box::{
+    Discretionary, Glue as BoxGlue, HList, Node, Order, Ratio, Sign, VList, NAMED_GLUE,
+};
+use prelum_expand::eqtb::{
+    Code, DimenPar, Glue as EqtbGlue, GluePar, IntPar, MacroId, Meaning, Primitive, ToksPar,
+};
+use prelum_input::{Catcode, Interner, SourceSpan, Spanned, Token};
+
+use crate::bytes::{Reader, Writer};
+use crate::FormatError;
+
+fn bad(what: &'static str, tag: u8) -> FormatError {
+    FormatError::BadTag { what, tag }
+}
+
+fn out_of_range(what: &'static str, value: u32) -> FormatError {
+    FormatError::OutOfRange { what, value }
+}
+
+// ---------------------------------------------------------------- tokens
+
+/// A token list, without its spans.
+///
+/// A span points into a source the loaded run never opened, so it is not
+/// written; the reader gives every token a synthetic span, and a diagnostic
+/// points at the use site instead of at a byte offset in a file that is gone.
+pub(crate) fn write_tokens(w: &mut Writer, list: &[Spanned]) {
+    w.u32(u32::try_from(list.len()).expect("a list is shorter than 4 Gi elements"));
+    for (token, _) in list {
+        write_token(w, *token);
+    }
+}
+
+/// A list of tokens with no spans, which is how a macro body's parameter text
+/// is held.
+pub(crate) fn write_plain_tokens(w: &mut Writer, list: &[Token]) {
+    w.u32(u32::try_from(list.len()).expect("a list is shorter than 4 Gi elements"));
+    for token in list {
+        write_token(w, *token);
+    }
+}
+
+fn write_token(w: &mut Writer, token: Token) {
+    match token {
+        Token::Char(ch, cat) => {
+            w.u8(0);
+            w.u8(ch);
+            w.u8(cat.as_u8());
+        }
+        Token::Cs(cs) => {
+            w.u8(1);
+            w.u32(cs.index());
+        }
+        Token::Param(n) => {
+            w.u8(2);
+            w.u8(n);
+        }
+    }
+}
+
+pub(crate) fn read_tokens(
+    r: &mut Reader<'_>,
+    interner: &Interner,
+) -> Result<Vec<Spanned>, FormatError> {
+    let n = r.u32()? as usize;
+    // Every token is at least two bytes, so a count larger than the rest of
+    // the section is a lie, and is caught before it costs an allocation.
+    if n > r.remaining() {
+        return Err(FormatError::Truncated);
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let token = match r.u8()? {
+            0 => {
+                let ch = r.u8()?;
+                let cat = Catcode::from_u8(r.u8()?).ok_or_else(|| out_of_range("a catcode", 0))?;
+                Token::Char(ch, cat)
+            }
+            1 => {
+                let index = r.u32()?;
+                let cs = interner
+                    .cs(index)
+                    .ok_or_else(|| out_of_range("a control sequence", index))?;
+                Token::Cs(cs)
+            }
+            2 => Token::Param(r.u8()?),
+            tag => return Err(bad("a token", tag)),
+        };
+        out.push((token, SourceSpan::SYNTHETIC));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- meanings
+
+pub(crate) fn write_meaning(w: &mut Writer, m: &Meaning) {
+    match *m {
+        Meaning::Undefined => w.u8(0),
+        Meaning::Relax => w.u8(1),
+        Meaning::Primitive(p) => {
+            w.u8(2);
+            w.u16(u16::try_from(p.index()).expect("fewer than 65536 primitives"));
+        }
+        Meaning::Macro(id) => {
+            w.u8(3);
+            w.u32(id.index());
+        }
+        Meaning::Count(i) => {
+            w.u8(4);
+            w.u16(i);
+        }
+        Meaning::Dimen(i) => {
+            w.u8(5);
+            w.u16(i);
+        }
+        Meaning::Font(i) => {
+            w.u8(6);
+            w.u16(i);
+        }
+        Meaning::Char(c) => {
+            w.u8(7);
+            w.u8(c);
+        }
+        Meaning::CharToken { ch, cat } => {
+            w.u8(8);
+            w.u8(ch);
+            w.u8(cat.as_u8());
+        }
+        Meaning::MathChar(v) => {
+            w.u8(9);
+            w.u16(v);
+        }
+        Meaning::Toks(i) => {
+            w.u8(10);
+            w.u16(i);
+        }
+        Meaning::Skip(i) => {
+            w.u8(11);
+            w.u16(i);
+        }
+        Meaning::MuSkip(i) => {
+            w.u8(12);
+            w.u16(i);
+        }
+        Meaning::IntPar(p) => {
+            w.u8(13);
+            w.u8(u8::try_from(p.index()).expect("fewer than 256 integer parameters"));
+        }
+        Meaning::DimenPar(p) => {
+            w.u8(14);
+            w.u8(u8::try_from(p.index()).expect("fewer than 256 dimension parameters"));
+        }
+        Meaning::GluePar(p) => {
+            w.u8(15);
+            w.u8(u8::try_from(p.index()).expect("fewer than 256 glue parameters"));
+        }
+        Meaning::ToksPar(p) => {
+            w.u8(16);
+            w.u8(u8::try_from(p.index()).expect("fewer than 256 token parameters"));
+        }
+    }
+}
+
+fn slot<T: Copy>(all: &'static [T], tag: u8, what: &'static str) -> Result<T, FormatError> {
+    all.get(usize::from(tag))
+        .copied()
+        .ok_or_else(|| out_of_range(what, u32::from(tag)))
+}
+
+/// A meaning, with the macro arena already replayed.
+///
+/// A macro is named by its slot in the arena.  The arena is written and read in
+/// order, so slot n of the file is slot n of the loaded engine.
+pub(crate) fn read_meaning(r: &mut Reader<'_>, macros: &[MacroId]) -> Result<Meaning, FormatError> {
+    Ok(match r.u8()? {
+        0 => Meaning::Undefined,
+        1 => Meaning::Relax,
+        2 => {
+            let i = r.u16()?;
+            Meaning::Primitive(
+                Primitive::ALL
+                    .get(usize::from(i))
+                    .copied()
+                    .ok_or_else(|| out_of_range("a primitive", u32::from(i)))?,
+            )
+        }
+        3 => {
+            let index = r.u32()? as usize;
+            Meaning::Macro(
+                *macros
+                    .get(index)
+                    .ok_or_else(|| out_of_range("a macro", index as u32))?,
+            )
+        }
+        4 => Meaning::Count(r.u16()?),
+        5 => Meaning::Dimen(r.u16()?),
+        6 => Meaning::Font(r.u16()?),
+        7 => Meaning::Char(r.u8()?),
+        8 => {
+            let ch = r.u8()?;
+            let cat = Catcode::from_u8(r.u8()?).ok_or_else(|| out_of_range("a catcode", 0))?;
+            Meaning::CharToken { ch, cat }
+        }
+        9 => Meaning::MathChar(r.u16()?),
+        10 => Meaning::Toks(r.u16()?),
+        11 => Meaning::Skip(r.u16()?),
+        12 => Meaning::MuSkip(r.u16()?),
+        13 => Meaning::IntPar(slot(IntPar::ALL, r.u8()?, "an integer parameter")?),
+        14 => Meaning::DimenPar(slot(DimenPar::ALL, r.u8()?, "a dimension parameter")?),
+        15 => Meaning::GluePar(slot(GluePar::ALL, r.u8()?, "a glue parameter")?),
+        16 => Meaning::ToksPar(slot(ToksPar::ALL, r.u8()?, "a token parameter")?),
+        tag => return Err(bad("a meaning", tag)),
+    })
+}
+
+// ---------------------------------------------------------------- glue
+
+pub(crate) fn write_glue(w: &mut Writer, g: &EqtbGlue) {
+    w.i32(g.width);
+    w.i32(g.stretch);
+    w.u8(g.stretch_order);
+    w.i32(g.shrink);
+    w.u8(g.shrink_order);
+}
+
+pub(crate) fn read_glue(r: &mut Reader<'_>) -> Result<EqtbGlue, FormatError> {
+    let width = r.i32()?;
+    let stretch = r.i32()?;
+    let stretch_order = r.u8()?;
+    let shrink = r.i32()?;
+    let shrink_order = r.u8()?;
+    Ok(EqtbGlue {
+        width,
+        stretch,
+        stretch_order,
+        shrink,
+        shrink_order,
+    })
+}
+
+fn write_box_glue(w: &mut Writer, g: &BoxGlue) {
+    w.i32(g.width);
+    w.i32(g.stretch);
+    w.u8(u8::try_from(g.stretch_order.index()).expect("four orders"));
+    w.i32(g.shrink);
+    w.u8(u8::try_from(g.shrink_order.index()).expect("four orders"));
+    match g.name.and_then(|n| NAMED_GLUE.iter().position(|m| *m == n)) {
+        Some(i) => w.u8(u8::try_from(i + 1).expect("fewer than 255 names")),
+        None => w.u8(0),
+    }
+}
+
+fn read_box_glue(r: &mut Reader<'_>) -> Result<BoxGlue, FormatError> {
+    let width = r.i32()?;
+    let stretch = r.i32()?;
+    let stretch_order = order(r.u8()?)?;
+    let shrink = r.i32()?;
+    let shrink_order = order(r.u8()?)?;
+    let name = match r.u8()? {
+        0 => None,
+        n => {
+            let i = usize::from(n - 1);
+            Some(
+                *NAMED_GLUE
+                    .get(i)
+                    .ok_or_else(|| out_of_range("a glue name", i as u32))?,
+            )
+        }
+    };
+    Ok(BoxGlue {
+        width,
+        stretch,
+        shrink,
+        stretch_order,
+        shrink_order,
+        name,
+    })
+}
+
+fn order(i: u8) -> Result<Order, FormatError> {
+    Order::ALL
+        .get(usize::from(i))
+        .copied()
+        .ok_or_else(|| out_of_range("a glue order", u32::from(i)))
+}
+
+fn write_setting(w: &mut Writer, s: &prelum_box::GlueSetting) {
+    w.u8(u8::try_from(s.sign.index()).expect("three signs"));
+    w.u8(u8::try_from(s.order.index()).expect("four orders"));
+    w.i64(s.ratio.num());
+    w.i64(s.ratio.den());
+}
+
+fn read_setting(r: &mut Reader<'_>) -> Result<prelum_box::GlueSetting, FormatError> {
+    let sign = match r.u8()? {
+        0 => Sign::Normal,
+        1 => Sign::Stretching,
+        2 => Sign::Shrinking,
+        tag => return Err(bad("a glue sign", tag)),
+    };
+    let order = order(r.u8()?)?;
+    let num = r.i64()?;
+    let den = r.i64()?;
+    if den <= 0 {
+        return Err(out_of_range("a glue ratio", den as u32));
+    }
+    Ok(prelum_box::GlueSetting {
+        sign,
+        order,
+        ratio: Ratio::new(num, den),
+    })
+}
+
+// ---------------------------------------------------------------- nodes
+
+pub(crate) fn write_node(w: &mut Writer, node: &Node) {
+    match node {
+        Node::HList(b) => {
+            w.u8(0);
+            write_nodes(w, &b.list);
+            w.i32(b.dims.width);
+            w.i32(b.dims.height);
+            w.i32(b.dims.depth);
+            w.i32(b.shift);
+            write_setting(w, &b.setting);
+        }
+        Node::VList(b) => {
+            w.u8(1);
+            write_nodes(w, &b.list);
+            w.i32(b.dims.width);
+            w.i32(b.dims.height);
+            w.i32(b.dims.depth);
+            w.i32(b.shift);
+            write_setting(w, &b.setting);
+        }
+        Node::Rule(rule) => {
+            w.u8(2);
+            w.i32(rule.dims.width);
+            w.i32(rule.dims.height);
+            w.i32(rule.dims.depth);
+        }
+        Node::Glyph(g) => {
+            w.u8(3);
+            w.u16(g.font);
+            w.u32(g.ch);
+            w.i32(g.dims.width);
+            w.i32(g.dims.height);
+            w.i32(g.dims.depth);
+        }
+        Node::Glue(g) => {
+            w.u8(4);
+            write_box_glue(w, g);
+        }
+        Node::Kern(v) => {
+            w.u8(5);
+            w.i32(*v);
+        }
+        Node::Penalty(v) => {
+            w.u8(6);
+            w.i32(*v);
+        }
+        Node::Discretionary(d) => {
+            w.u8(7);
+            write_nodes(w, &d.pre);
+            write_nodes(w, &d.post);
+            write_nodes(w, &d.replace);
+        }
+    }
+}
+
+fn write_nodes(w: &mut Writer, list: &[Node]) {
+    w.u32(u32::try_from(list.len()).expect("a list is shorter than 4 Gi elements"));
+    for node in list {
+        write_node(w, node);
+    }
+}
+
+fn read_nodes(r: &mut Reader<'_>) -> Result<Vec<Node>, FormatError> {
+    let n = r.u32()? as usize;
+    if n > r.remaining() {
+        return Err(FormatError::Truncated);
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(read_node(r)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn read_node(r: &mut Reader<'_>) -> Result<Node, FormatError> {
+    Ok(match r.u8()? {
+        0 => Node::HList(HList {
+            list: read_nodes(r)?,
+            dims: prelum_box::Dimensions::new(r.i32()?, r.i32()?, r.i32()?),
+            shift: r.i32()?,
+            setting: read_setting(r)?,
+        }),
+        1 => Node::VList(VList {
+            list: read_nodes(r)?,
+            dims: prelum_box::Dimensions::new(r.i32()?, r.i32()?, r.i32()?),
+            shift: r.i32()?,
+            setting: read_setting(r)?,
+        }),
+        2 => Node::Rule(prelum_box::Rule {
+            dims: prelum_box::Dimensions::new(r.i32()?, r.i32()?, r.i32()?),
+        }),
+        3 => Node::Glyph(prelum_box::Glyph::new(
+            r.u16()?,
+            r.u32()?,
+            prelum_box::Dimensions::new(r.i32()?, r.i32()?, r.i32()?),
+        )),
+        4 => Node::Glue(read_box_glue(r)?),
+        5 => Node::Kern(r.i32()?),
+        6 => Node::Penalty(r.i32()?),
+        7 => Node::Discretionary(Box::new(Discretionary {
+            pre: read_nodes(r)?,
+            post: read_nodes(r)?,
+            replace: read_nodes(r)?,
+        })),
+        tag => return Err(bad("a node", tag)),
+    })
+}
+
+// ---------------------------------------------------------------- codes
+
+pub(crate) fn write_codes(w: &mut Writer, eqtb: &prelum_expand::Eqtb) {
+    for kind in Code::ALL {
+        for ch in 0..=255u8 {
+            w.i32(eqtb.code(*kind, ch));
+        }
+    }
+}
+
+pub(crate) fn read_codes(
+    r: &mut Reader<'_>,
+    eqtb: &mut prelum_expand::Eqtb,
+) -> Result<(), FormatError> {
+    for kind in Code::ALL {
+        for ch in 0..=255u8 {
+            eqtb.set_code(*kind, ch, r.i32()?, true);
+        }
+    }
+    Ok(())
+}

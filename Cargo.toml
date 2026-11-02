@@ -1,0 +1,18 @@
+[package]
+name = "prelum-format"
+description = 'M2: the format file that \\dump writes.'
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+prelum-input = { path = "../prelum-input" }
+prelum-box = { path = "../prelum-box" }
+prelum-font-tfm = { path = "../prelum-font-tfm" }
+prelum-hyphen = { path = "../prelum-hyphen" }
+prelum-expand = { path = "../prelum-expand" }
+
+[lints]
+workspace = true
