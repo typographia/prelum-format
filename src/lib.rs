@@ -32,7 +32,7 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The identity of the state this module writes.
 ///

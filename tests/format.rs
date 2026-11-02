@@ -373,11 +373,12 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
         BytesSource::from_path(&path).expect("trip.tex is readable"),
     ));
     let stop = second.run();
-    // \initex is defined by the format, so lines 12-91 are skipped and the run
-    // continues past the dump to line 93, where \write is not implemented.
+    // \initex is defined by the format, so lines 12-91 are skipped; the run
+    // then writes its first line to the log and stops at line 94, where
+    // \openout is not implemented.
     let Stop::Unsupported(cs) = stop else {
         panic!("the second pass should stop at an unimplemented primitive, got {stop:?}");
     };
     let name = second.expander().lexer().interner().name(cs);
-    assert_eq!(name, b"write", "the second pass reached line 93");
+    assert_eq!(name, b"openout", "the second pass reached line 94");
 }
