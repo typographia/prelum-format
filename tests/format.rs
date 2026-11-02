@@ -374,11 +374,11 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     ));
     let stop = second.run();
     // \initex is defined by the format, so lines 12-91 are skipped; the run
-    // then writes its first line to the log and stops at line 94, where
-    // \openout is not implemented.
+    // then opens the two write streams of line 94 and stops at line 104,
+    // where \moveleft is not implemented.
     let Stop::Unsupported(cs) = stop else {
         panic!("the second pass should stop at an unimplemented primitive, got {stop:?}");
     };
     let name = second.expander().lexer().interner().name(cs);
-    assert_eq!(name, b"openout", "the second pass reached line 94");
+    assert_eq!(name, b"moveleft", "the second pass reached line 104");
 }
