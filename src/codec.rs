@@ -392,6 +392,11 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             w.i32(ins.float_cost);
             write_nodes(w, &ins.list);
         }
+        Node::Mark(m) => {
+            w.u8(11);
+            w.u8(m.class);
+            write_plain_tokens(w, &m.text);
+        }
         Node::Leaders(l) => {
             w.u8(10);
             w.u8(match l.kind {
@@ -412,28 +417,28 @@ fn write_nodes(w: &mut Writer, list: &[Node]) {
     }
 }
 
-fn read_nodes(r: &mut Reader<'_>) -> Result<Vec<Node>, FormatError> {
+fn read_nodes(r: &mut Reader<'_>, interner: &Interner) -> Result<Vec<Node>, FormatError> {
     let n = r.u32()? as usize;
     if n > r.remaining() {
         return Err(FormatError::Truncated);
     }
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        out.push(read_node(r)?);
+        out.push(read_node(r, interner)?);
     }
     Ok(out)
 }
 
-pub(crate) fn read_node(r: &mut Reader<'_>) -> Result<Node, FormatError> {
+pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node, FormatError> {
     Ok(match r.u8()? {
         0 => Node::HList(HList {
-            list: read_nodes(r)?,
+            list: read_nodes(r, interner)?,
             dims: prelum_box::Dimensions::new(r.i32()?, r.i32()?, r.i32()?),
             shift: r.i32()?,
             setting: read_setting(r)?,
         }),
         1 => Node::VList(VList {
-            list: read_nodes(r)?,
+            list: read_nodes(r, interner)?,
             dims: prelum_box::Dimensions::new(r.i32()?, r.i32()?, r.i32()?),
             shift: r.i32()?,
             setting: read_setting(r)?,
@@ -465,13 +470,13 @@ pub(crate) fn read_node(r: &mut Reader<'_>) -> Result<Node, FormatError> {
             Node::ligature(font, ch, dims, components, boundaries)
         }
         7 => Node::Discretionary(Box::new(Discretionary {
-            pre: read_nodes(r)?,
-            post: read_nodes(r)?,
-            replace: read_nodes(r)?,
+            pre: read_nodes(r, interner)?,
+            post: read_nodes(r, interner)?,
+            replace: read_nodes(r, interner)?,
         })),
         9 => Node::ins(prelum_box::Ins::new(
             r.u8()?,
-            read_nodes(r)?,
+            read_nodes(r, interner)?,
             r.i32()?,
             read_box_glue(r)?,
             r.i32()?,
@@ -485,8 +490,16 @@ pub(crate) fn read_node(r: &mut Reader<'_>) -> Result<Node, FormatError> {
                 tag => return Err(bad("a leader kind", tag)),
             };
             let glue = read_box_glue(r)?;
-            let leader = read_node(r)?;
+            let leader = read_node(r, interner)?;
             Node::leaders(kind, glue, leader)
+        }
+        11 => {
+            let class = r.u8()?;
+            let text = read_tokens(r, interner)?
+                .into_iter()
+                .map(|(token, _)| token)
+                .collect();
+            Node::Mark(Box::new(prelum_box::Mark { class, text }))
         }
         tag => return Err(bad("a node", tag)),
     })

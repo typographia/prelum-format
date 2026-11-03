@@ -411,7 +411,10 @@ pub fn load(bytes: &[u8]) -> Result<Interpreter, FormatError> {
     read_scalars(&mut s_scalars, engine.expander_mut().eqtb_mut())?;
     s_scalars.finish("scalars")?;
 
-    read_boxes(&mut s_boxes, engine.expander_mut().eqtb_mut())?;
+    {
+        let (eqtb, lexer) = engine.expander_mut().parts_mut();
+        read_boxes(&mut s_boxes, eqtb, lexer.interner())?;
+    }
     s_boxes.finish("boxes")?;
 
     read_hyphenation(&mut s_hyphen, engine.hyphenation_mut())?;
@@ -622,12 +625,16 @@ fn read_scalars(r: &mut Reader<'_>, eqtb: &mut Eqtb) -> Result<(), FormatError> 
     Ok(())
 }
 
-fn read_boxes(r: &mut Reader<'_>, eqtb: &mut Eqtb) -> Result<(), FormatError> {
+fn read_boxes(
+    r: &mut Reader<'_>,
+    eqtb: &mut Eqtb,
+    interner: &prelum_input::Interner,
+) -> Result<(), FormatError> {
     for i in 0..REGISTERS {
         let i = u16::try_from(i).expect("256 registers");
         let node: Option<Node> = match r.u8()? {
             0 => None,
-            1 => Some(codec::read_node(r)?),
+            1 => Some(codec::read_node(r, interner)?),
             tag => {
                 return Err(FormatError::BadTag {
                     what: "a box register",

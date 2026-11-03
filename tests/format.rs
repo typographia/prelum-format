@@ -250,6 +250,18 @@ fn rule_success_a_box_register_keeps_its_list() {
     assert!(b.box_register(1).is_some());
 }
 
+#[test]
+fn rule_success_a_mark_survives_a_dump() {
+    let it = engine(r"\setbox0=\vbox{\mark{a}\hbox{}}");
+    let back = reload(&it);
+    let (a, b) = (it.expander().eqtb(), back.expander().eqtb());
+    for i in 0..REGISTERS {
+        let i = u16::try_from(i).expect("256");
+        assert_eq!(a.box_register(i), b.box_register(i), "box {i}");
+    }
+    assert!(b.box_register(0).is_some());
+}
+
 // ---------------------------------------------------------------- refusal
 
 #[test]
@@ -376,10 +388,14 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     // \initex is defined by the format, so lines 12-91 are skipped; the run
     // then opens the two write streams of line 94, moves the box of line 104,
     // fires the insertions of lines 122 and 148, sets the four leaders of
-    // lines 132-136, and stops at the \mark of line 139.
+    // lines 132-136, the mark of line 139, and stops at the \vadjust of
+    // line 145.
     let Stop::Unsupported(cs) = stop else {
         panic!("the second pass should stop at an unimplemented primitive, got {stop:?}");
     };
     let name = second.expander().lexer().interner().name(cs);
-    assert_eq!(name, b"mark", "the second pass reached line 139's \\mark");
+    assert_eq!(
+        name, b"vadjust",
+        "the second pass reached line 145's \\vadjust"
+    );
 }
