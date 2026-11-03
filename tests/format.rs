@@ -383,19 +383,21 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     }
     second.push_source(Box::new(BytesSource::new(
         "trip.tex",
-        trip_prefix(&path, 160),
+        trip_prefix(&path, 188),
     )));
     // \initex is defined by the format, so lines 12-91 are skipped; the run
     // then opens the two write streams of line 94, moves the box of line 104,
     // fires the insertion of line 122, sets the four leaders of lines 132-136,
     // the mark of line 139, the \vadjust and its \special of line 145, the
     // three paragraphs of line 140 that \everypar aborts, the insertions of
-    // lines 148 and 150, the page that line 150 fires, and the \showthe's of
-    // lines 154-155.
+    // lines 148 and 150, the page that line 150 fires, the \showthe's of
+    // lines 154-155, the hash-brace macro and its \ifdim of lines 159-161,
+    // and the \valign of lines 174-189, whose rows are packed to \hsize and
+    // whose last row has a negative stretch.
     //
-    // The source stops there on purpose.  Line 161 is
-    // \ifdim ... \else \error \fi, and \error has no implementation yet;
-    // the first line past this prefix is that frontier.
+    // The source stops there on purpose.  Line 189 is
+    // \discretionary{\?AAAB}{\?B-}{...}, and \discretionary has no
+    // implementation yet; the first line past this prefix is that frontier.
     assert_eq!(second.run(), Stop::EndOfInput);
 }
 
