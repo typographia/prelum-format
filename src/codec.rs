@@ -397,6 +397,10 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             w.u8(m.class);
             write_plain_tokens(w, &m.text);
         }
+        Node::Special(s) => {
+            w.u8(12);
+            w.blob(&s.text);
+        }
         Node::Leaders(l) => {
             w.u8(10);
             w.u8(match l.kind {
@@ -492,6 +496,13 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
             let glue = read_box_glue(r)?;
             let leader = read_node(r, interner)?;
             Node::leaders(kind, glue, leader)
+        }
+        12 => {
+            let n = r.u32()? as usize;
+            if n > r.remaining() {
+                return Err(FormatError::Truncated);
+            }
+            Node::special(r.bytes(n)?.to_vec())
         }
         11 => {
             let class = r.u8()?;

@@ -387,15 +387,15 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     let stop = second.run();
     // \initex is defined by the format, so lines 12-91 are skipped; the run
     // then opens the two write streams of line 94, moves the box of line 104,
-    // fires the insertions of lines 122 and 148, sets the four leaders of
-    // lines 132-136, the mark of line 139, and stops at the \vadjust of
-    // line 145.
+    // fires the insertion of line 122, sets the four leaders of lines 132-136,
+    // the mark of line 139, the \vadjust and its \special of line 145, the
+    // insertion of line 148, and stops at the \pagefilstretch of line 149.
     let Stop::Unsupported(cs) = stop else {
         panic!("the second pass should stop at an unimplemented primitive, got {stop:?}");
     };
     let name = second.expander().lexer().interner().name(cs);
     assert_eq!(
-        name, b"vadjust",
-        "the second pass reached line 145's \\vadjust"
+        name, b"pagefilstretch",
+        "the second pass reached line 149's \\pagefilstretch"
     );
 }
