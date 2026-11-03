@@ -383,18 +383,19 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     }
     second.push_source(Box::new(BytesSource::new(
         "trip.tex",
-        trip_prefix(&path, 149),
+        trip_prefix(&path, 160),
     )));
     // \initex is defined by the format, so lines 12-91 are skipped; the run
     // then opens the two write streams of line 94, moves the box of line 104,
     // fires the insertion of line 122, sets the four leaders of lines 132-136,
     // the mark of line 139, the \vadjust and its \special of line 145, the
-    // insertion of line 148, and assigns \pagefilstretch on line 149.
+    // three paragraphs of line 140 that \everypar aborts, the insertions of
+    // lines 148 and 150, the page that line 150 fires, and the \showthe's of
+    // lines 154-155.
     //
-    // The source stops there on purpose.  Line 150 fires a page whose output
-    // routine unboxes it again, and the page builder's insertion accounting
-    // then keeps the page overfull, so the full file takes twenty-six minutes
-    // to reach its end; the first line past this prefix is that frontier.
+    // The source stops there on purpose.  Line 161 is
+    // \ifdim ... \else \error \fi, and \error has no implementation yet;
+    // the first line past this prefix is that frontier.
     assert_eq!(second.run(), Stop::EndOfInput);
 }
 
