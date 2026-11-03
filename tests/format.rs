@@ -383,7 +383,7 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     }
     second.push_source(Box::new(BytesSource::new(
         "trip.tex",
-        trip_prefix(&path, 188),
+        trip_prefix(&path, 199),
     )));
     // \initex is defined by the format, so lines 12-91 are skipped; the run
     // then opens the two write streams of line 94, moves the box of line 104,
@@ -392,12 +392,13 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     // three paragraphs of line 140 that \everypar aborts, the insertions of
     // lines 148 and 150, the page that line 150 fires, the \showthe's of
     // lines 154-155, the hash-brace macro and its \ifdim of lines 159-161,
-    // and the \valign of lines 174-189, whose rows are packed to \hsize and
-    // whose last row has a negative stretch.
+    // the \valign of lines 174-189, whose rows are packed to \hsize and
+    // whose last row has a negative stretch, and the discretionary break and
+    // \unkern of line 189.
     //
-    // The source stops there on purpose.  Line 189 is
-    // \discretionary{\?AAAB}{\?B-}{...}, and \discretionary has no
-    // implementation yet; the first line past this prefix is that frontier.
+    // The source stops there on purpose.  Line 200 is
+    // \vadjust{\uchyph=0\ BBBBBB}, and neither \uchyph nor the control
+    // space is implemented; the first line past this prefix is that frontier.
     assert_eq!(second.run(), Stop::EndOfInput);
 }
 
