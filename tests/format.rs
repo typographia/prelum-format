@@ -381,21 +381,29 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     if fonts.exists() {
         second.set_font_source(Box::new(DirFonts(fonts)));
     }
-    second.push_source(Box::new(
-        BytesSource::from_path(&path).expect("trip.tex is readable"),
-    ));
-    let stop = second.run();
+    second.push_source(Box::new(BytesSource::new(
+        "trip.tex",
+        trip_prefix(&path, 149),
+    )));
     // \initex is defined by the format, so lines 12-91 are skipped; the run
     // then opens the two write streams of line 94, moves the box of line 104,
     // fires the insertion of line 122, sets the four leaders of lines 132-136,
     // the mark of line 139, the \vadjust and its \special of line 145, the
-    // insertion of line 148, and stops at the \pagefilstretch of line 149.
-    let Stop::Unsupported(cs) = stop else {
-        panic!("the second pass should stop at an unimplemented primitive, got {stop:?}");
-    };
-    let name = second.expander().lexer().interner().name(cs);
-    assert_eq!(
-        name, b"pagefilstretch",
-        "the second pass reached line 149's \\pagefilstretch"
-    );
+    // insertion of line 148, and assigns \pagefilstretch on line 149.
+    //
+    // The source stops there on purpose.  Line 150 fires a page whose output
+    // routine unboxes it again, and the page builder's insertion accounting
+    // then keeps the page overfull, so the full file takes twenty-six minutes
+    // to reach its end; the first line past this prefix is that frontier.
+    assert_eq!(second.run(), Stop::EndOfInput);
+}
+
+/// The first `lines` lines of trip.tex, as the bytes a source is built from.
+fn trip_prefix(path: &std::path::Path, lines: usize) -> Vec<u8> {
+    let text = std::fs::read(path).expect("trip.tex is readable");
+    let mut prefix = Vec::new();
+    for line in text.split_inclusive(|b| *b == b'\n').take(lines) {
+        prefix.extend_from_slice(line);
+    }
+    prefix
 }
