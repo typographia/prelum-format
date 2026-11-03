@@ -383,7 +383,7 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     }
     second.push_source(Box::new(BytesSource::new(
         "trip.tex",
-        trip_prefix(&path, 199),
+        trip_prefix(&path, 205),
     )));
     // \initex is defined by the format, so lines 12-91 are skipped; the run
     // then opens the two write streams of line 94, moves the box of line 104,
@@ -393,12 +393,14 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     // lines 148 and 150, the page that line 150 fires, the \showthe's of
     // lines 154-155, the hash-brace macro and its \ifdim of lines 159-161,
     // the \valign of lines 174-189, whose rows are packed to \hsize and
-    // whose last row has a negative stretch, and the discretionary break and
-    // \unkern of line 189.
+    // whose last row has a negative stretch, the discretionary break and
+    // \unkern of line 189, the four \vadjust's of lines 200-203 with their
+    // control spaces and \uchyph, and the \hbox of line 205 that sets its
+    // \sfcode.
     //
-    // The source stops there on purpose.  Line 200 is
-    // \vadjust{\uchyph=0\ BBBBBB}, and neither \uchyph nor the control
-    // space is implemented; the first line past this prefix is that frontier.
+    // The source stops there on purpose.  Line 206 opens display math with
+    // $$\eqno^{}$$, and there is no math mode yet; the first line past this
+    // prefix is that frontier.
     assert_eq!(second.run(), Stop::EndOfInput);
 }
 
