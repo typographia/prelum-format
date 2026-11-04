@@ -405,6 +405,11 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             w.u8(13);
             write_nodes(w, list);
         }
+        Node::Write(x) => {
+            w.u8(14);
+            w.i32(x.stream);
+            w.blob(&x.text);
+        }
         Node::Leaders(l) => {
             w.u8(10);
             w.u8(match l.kind {
@@ -507,6 +512,14 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
                 return Err(FormatError::Truncated);
             }
             Node::special(r.bytes(n)?.to_vec())
+        }
+        14 => {
+            let stream = r.i32()?;
+            let n = r.u32()? as usize;
+            if n > r.remaining() {
+                return Err(FormatError::Truncated);
+            }
+            Node::write(stream, r.bytes(n)?.to_vec())
         }
         13 => Node::Adjust(read_nodes(r, interner)?),
         11 => {
