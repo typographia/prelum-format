@@ -72,7 +72,19 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 #[test]
 fn rule_success_every_name_keeps_its_namespace() {
-    let it = engine(r"\def\a{1}\expandafter\def\csname a\endcsname{2}");
+    // `\csname a\endcsname` spells the control symbol `\a` (tex.web:7783),
+    // so the hashed one-character name this test needs is made directly:
+    // it is what a format written by another engine may hold, and the load
+    // has to keep it apart from the control symbol.
+    let mut it = engine(r"\def\a{1}");
+    let hashed = it
+        .expander_mut()
+        .lexer_mut()
+        .interner_mut()
+        .intern_multi(b"a");
+    it.expander_mut()
+        .eqtb_mut()
+        .set(hashed, Meaning::Relax, true);
     let mut back = reload(&it);
     let found: Vec<(bool, Meaning)> = back
         .expander()
@@ -85,10 +97,9 @@ fn rule_success_every_name_keeps_its_namespace() {
     assert_eq!(found.len(), 2, "one control symbol and one hashed name");
     assert!(found[0].0 && !found[1].0);
     assert_ne!(found[0].1, found[1].1, "the two meanings stay apart");
-    assert_eq!(
-        run_more(&mut back, r"\message{\a\csname a\endcsname}"),
-        "12"
-    );
+    // The control symbol is the macro; the hashed name is `\relax`.
+    assert_eq!(run_more(&mut back, r"\message{\a}"), "1");
+    assert_eq!(run_more(&mut back, r"\message{\csname a\endcsname}"), "1");
 }
 
 #[test]
