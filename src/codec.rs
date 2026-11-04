@@ -60,6 +60,9 @@ fn write_token(w: &mut Writer, token: Token) {
             w.u8(2);
             w.u8(n);
         }
+        // The \noexpand marker is consumed by the read that follows it, so
+        // it never reaches a body; the tag exists so the token has a code.
+        Token::DontExpand => w.u8(3),
     }
 }
 
@@ -89,6 +92,7 @@ pub(crate) fn read_tokens(
                 Token::Cs(cs)
             }
             2 => Token::Param(r.u8()?),
+            3 => Token::DontExpand,
             tag => return Err(bad("a token", tag)),
         };
         out.push((token, SourceSpan::SYNTHETIC));
