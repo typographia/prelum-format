@@ -401,6 +401,10 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             w.u8(12);
             w.blob(&s.text);
         }
+        Node::Adjust(list) => {
+            w.u8(13);
+            write_nodes(w, list);
+        }
         Node::Leaders(l) => {
             w.u8(10);
             w.u8(match l.kind {
@@ -504,6 +508,7 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
             }
             Node::special(r.bytes(n)?.to_vec())
         }
+        13 => Node::Adjust(read_nodes(r, interner)?),
         11 => {
             let class = r.u8()?;
             let text = read_tokens(r, interner)?
