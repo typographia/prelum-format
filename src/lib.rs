@@ -167,6 +167,9 @@ fn macros(eqtb: &Eqtb) -> Writer {
         if m.outer {
             flags |= 2;
         }
+        if m.protected {
+            flags |= 4;
+        }
         w.u8(flags);
         codec::write_plain_tokens(&mut w, &m.param_text);
         codec::write_tokens(&mut w, &m.body);
@@ -479,6 +482,7 @@ fn read_macros(r: &mut Reader<'_>, interner: &Interner) -> Result<Vec<Macro>, Fo
             body,
             long: flags & 1 != 0,
             outer: flags & 2 != 0,
+            protected: flags & 4 != 0,
         });
     }
     Ok(out)
