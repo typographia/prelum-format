@@ -424,6 +424,7 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             write_box_glue(w, &l.glue);
             write_node(w, &l.leader);
         }
+        Node::SavePos => w.u8(15),
     }
 }
 
@@ -526,6 +527,7 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
             Node::write(stream, r.bytes(n)?.to_vec())
         }
         13 => Node::Adjust(read_nodes(r, interner)?),
+        15 => Node::SavePos,
         11 => {
             let class = r.u8()?;
             let text = read_tokens(r, interner)?
