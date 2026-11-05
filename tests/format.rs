@@ -6,7 +6,7 @@ use prelum_expand::eqtb::{Code, DimenPar, GluePar, IntPar, ToksPar, REGISTERS};
 use prelum_expand::{DiagnosticKind, FontSource, Interpreter, Meaning, Stop};
 use prelum_font_tfm::Tfm;
 use prelum_format::{load, save, FormatError, MAGIC};
-use prelum_input::{BytesSource, Catcode, CatcodeTable};
+use prelum_input::{BytesSource, Catcode, CatcodeTable, NameKind};
 
 struct Cmr10;
 
@@ -86,16 +86,17 @@ fn rule_success_every_name_keeps_its_namespace() {
         .eqtb_mut()
         .set(hashed, Meaning::Relax, true);
     let mut back = reload(&it);
-    let found: Vec<(bool, Meaning)> = back
+    let found: Vec<(NameKind, Meaning)> = back
         .expander()
         .lexer()
         .interner()
         .names()
         .filter(|(_, n, _)| *n == b"a")
-        .map(|(cs, _, single)| (single, back.expander().eqtb().get(cs)))
+        .map(|(cs, _, kind)| (kind, back.expander().eqtb().get(cs)))
         .collect();
     assert_eq!(found.len(), 2, "one control symbol and one hashed name");
-    assert!(found[0].0 && !found[1].0);
+    assert_eq!(found[0].0, NameKind::Single);
+    assert_eq!(found[1].0, NameKind::Multi);
     assert_ne!(found[0].1, found[1].1, "the two meanings stay apart");
     // The control symbol is the macro; the hashed name is `\relax`.
     assert_eq!(run_more(&mut back, r"\message{\a}"), "1");

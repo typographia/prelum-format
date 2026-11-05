@@ -25,7 +25,7 @@ use prelum_expand::eqtb::{
 use prelum_expand::{Eqtb, Font, Interaction, Interpreter, Macro};
 use prelum_font_tfm::Tfm;
 use prelum_hyphen::LANGUAGES;
-use prelum_input::{Catcode, CatcodeTable, Cs, Interner};
+use prelum_input::{Catcode, CatcodeTable, Cs, Interner, NameKind};
 
 use bytes::{fnv1a, Reader, Writer};
 
@@ -34,14 +34,14 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The identity of the state this module writes.
 ///
 /// Any change to a section -- a field added, a tag renumbered, a table resized
 /// -- MUST change this string.  It is hashed into the header, so a format
 /// written by one build is refused by another instead of being misread.
-const ENGINE: &str = "prelum 0.0.1 format 2";
+const ENGINE: &str = "prelum 0.0.1 format 4";
 
 /// The hash of [ENGINE] and of the primitive table.
 ///
@@ -163,8 +163,12 @@ fn section(out: &mut Writer, body: Writer) {
 fn names(interner: &Interner) -> Writer {
     let mut w = Writer::new();
     w.u32(u32::try_from(interner.len()).expect("fewer than 4 Gi control sequences"));
-    for (_, name, single) in interner.names() {
-        w.u8(u8::from(!single));
+    for (_, name, kind) in interner.names() {
+        w.u8(match kind {
+            NameKind::Single => 0,
+            NameKind::Multi => 1,
+            NameKind::Active => 2,
+        });
         w.blob(name);
     }
     w
@@ -458,9 +462,10 @@ fn read_names(r: &mut Reader<'_>, interner: &mut Interner) -> Result<(), FormatE
         return Err(FormatError::Truncated);
     }
     for i in 0..n {
-        let single = match r.u8()? {
-            0 => true,
-            1 => false,
+        let kind = match r.u8()? {
+            0 => NameKind::Single,
+            1 => NameKind::Multi,
+            2 => NameKind::Active,
             tag => {
                 return Err(FormatError::BadTag {
                     what: "a name",
@@ -469,17 +474,15 @@ fn read_names(r: &mut Reader<'_>, interner: &mut Interner) -> Result<(), FormatE
             }
         };
         let name = r.blob()?;
-        let cs = if single {
-            match name {
-                [ch] => interner.intern_single(*ch),
-                _ => {
-                    return Err(FormatError::Malformed {
-                        what: "a control symbol",
-                    })
-                }
+        let cs = match (kind, name) {
+            (NameKind::Single, [ch]) => interner.intern_single(*ch),
+            (NameKind::Active, [ch]) => interner.intern_active(*ch),
+            (NameKind::Multi, _) => interner.intern_multi(name),
+            _ => {
+                return Err(FormatError::Malformed {
+                    what: "a control symbol",
+                })
             }
-        } else {
-            interner.intern_multi(name)
         };
         if cs.index() != u32::try_from(i).expect("fewer than 4 Gi names") {
             return Err(FormatError::Name {
