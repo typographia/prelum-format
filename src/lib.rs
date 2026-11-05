@@ -19,7 +19,9 @@ mod bytes;
 mod codec;
 
 use prelum_box::Node;
-use prelum_expand::eqtb::{DimenPar, GluePar, IntPar, MathSize, ToksPar, MATH_FAMILIES, REGISTERS};
+use prelum_expand::eqtb::{
+    DimenPar, GluePar, IntPar, MathSize, Primitive, ToksPar, MATH_FAMILIES, REGISTERS,
+};
 use prelum_expand::{Eqtb, Font, Interaction, Interpreter, Macro};
 use prelum_font_tfm::Tfm;
 use prelum_hyphen::LANGUAGES;
@@ -39,12 +41,24 @@ pub const VERSION: u32 = 3;
 /// Any change to a section -- a field added, a tag renumbered, a table resized
 /// -- MUST change this string.  It is hashed into the header, so a format
 /// written by one build is refused by another instead of being misread.
-const ENGINE: &str = "prelum 0.0.1 format 1";
+const ENGINE: &str = "prelum 0.0.1 format 2";
 
-/// The hash of [ENGINE], which is what the header carries.
+/// The hash of [ENGINE] and of the primitive table.
+///
+/// The primitive table is part of the image: a format stores a `Meaning` per
+/// control sequence, and `Meaning::Primitive` holds the variant's position.
+/// Inserting a primitive in the middle of the enum renumbers every one after
+/// it, so the names and their order go into the hash too.  That way a build
+/// that grew a primitive refuses an older format instead of reading a
+/// different primitive than the one it wrote.
 #[must_use]
 pub fn engine_hash() -> u64 {
-    fnv1a(ENGINE.as_bytes())
+    let mut bytes = ENGINE.as_bytes().to_vec();
+    for primitive in Primitive::ALL {
+        bytes.extend_from_slice(primitive.name());
+        bytes.push(0);
+    }
+    fnv1a(&bytes)
 }
 
 /// Why a format file was refused.
