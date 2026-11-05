@@ -220,10 +220,10 @@ fn meanings(eqtb: &Eqtb, interner: &Interner) -> Writer {
 fn registers(eqtb: &Eqtb) -> Writer {
     let mut w = Writer::new();
     for i in 0..REGISTERS {
-        w.i32(eqtb.count(u16::try_from(i).expect("256 registers")));
+        w.i32(eqtb.count(u16::try_from(i).expect("a register is in range")));
     }
     for i in 0..REGISTERS {
-        w.i32(eqtb.dimen(u16::try_from(i).expect("256 registers")));
+        w.i32(eqtb.dimen(u16::try_from(i).expect("a register is in range")));
     }
     for p in IntPar::ALL {
         w.i32(eqtb.int_par(*p));
@@ -238,15 +238,21 @@ fn registers(eqtb: &Eqtb) -> Writer {
         codec::write_tokens(&mut w, eqtb.toks_par(*p));
     }
     for i in 0..REGISTERS {
-        codec::write_tokens(&mut w, eqtb.toks(u16::try_from(i).expect("256 registers")));
-    }
-    for i in 0..REGISTERS {
-        codec::write_glue(&mut w, &eqtb.skip(u16::try_from(i).expect("256 registers")));
+        codec::write_tokens(
+            &mut w,
+            eqtb.toks(u16::try_from(i).expect("a register is in range")),
+        );
     }
     for i in 0..REGISTERS {
         codec::write_glue(
             &mut w,
-            &eqtb.mu_skip(u16::try_from(i).expect("256 registers")),
+            &eqtb.skip(u16::try_from(i).expect("a register is in range")),
+        );
+    }
+    for i in 0..REGISTERS {
+        codec::write_glue(
+            &mut w,
+            &eqtb.mu_skip(u16::try_from(i).expect("a register is in range")),
         );
     }
     codec::write_codes(&mut w, eqtb);
@@ -273,7 +279,7 @@ fn scalars(eqtb: &Eqtb) -> Writer {
 fn boxes(eqtb: &Eqtb) -> Writer {
     let mut w = Writer::new();
     for i in 0..REGISTERS {
-        match eqtb.box_register(u16::try_from(i).expect("256 registers")) {
+        match eqtb.box_register(u16::try_from(i).expect("a register is in range")) {
             Some(node) => {
                 w.u8(1);
                 codec::write_node(&mut w, node);
@@ -401,6 +407,12 @@ pub fn load(bytes: &[u8]) -> Result<Interpreter, FormatError> {
         for cs in slots {
             let meaning = codec::read_meaning(&mut s_meanings, &macro_ids)?;
             eqtb.set(cs, meaning, true);
+        }
+        // Every meaning that names a macro now holds its own reference, so the
+        // handles `add_macro` handed out are dropped; a macro no meaning names
+        // was already dead and goes back to the free list.
+        for id in &macro_ids {
+            eqtb.release_macro(*id);
         }
     }
     s_meanings.finish("meanings")?;
@@ -561,12 +573,12 @@ fn read_registers(
     interner: &Interner,
 ) -> Result<(), FormatError> {
     for i in 0..REGISTERS {
-        let i = u16::try_from(i).expect("256 registers");
+        let i = u16::try_from(i).expect("a register is in range");
         let v = r.i32()?;
         eqtb.set_count(i, v, true);
     }
     for i in 0..REGISTERS {
-        let i = u16::try_from(i).expect("256 registers");
+        let i = u16::try_from(i).expect("a register is in range");
         let v = r.i32()?;
         eqtb.set_dimen(i, v, true);
     }
@@ -587,17 +599,17 @@ fn read_registers(
         eqtb.set_toks_par(*p, v, true);
     }
     for i in 0..REGISTERS {
-        let i = u16::try_from(i).expect("256 registers");
+        let i = u16::try_from(i).expect("a register is in range");
         let v = codec::read_tokens(r, interner)?;
         eqtb.set_toks(i, v, true);
     }
     for i in 0..REGISTERS {
-        let i = u16::try_from(i).expect("256 registers");
+        let i = u16::try_from(i).expect("a register is in range");
         let v = codec::read_glue(r)?;
         eqtb.set_skip(i, v, true);
     }
     for i in 0..REGISTERS {
-        let i = u16::try_from(i).expect("256 registers");
+        let i = u16::try_from(i).expect("a register is in range");
         let v = codec::read_glue(r)?;
         eqtb.set_mu_skip(i, v, true);
     }
@@ -635,7 +647,7 @@ fn read_boxes(
     interner: &prelum_input::Interner,
 ) -> Result<(), FormatError> {
     for i in 0..REGISTERS {
-        let i = u16::try_from(i).expect("256 registers");
+        let i = u16::try_from(i).expect("a register is in range");
         let node: Option<Node> = match r.u8()? {
             0 => None,
             1 => Some(codec::read_node(r, interner)?),
