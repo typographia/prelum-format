@@ -406,21 +406,17 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     // PRELUM_TRIP_DIAGS prints the whole complaint sequence, for diffing
     // against trip.log's `!` lines (see docs/notes/trip.md).
     if std::env::var_os("PRELUM_TRIP_DIAGS").is_some() {
-        for (i, d) in second.diagnostics().iter().enumerate() {
-            eprintln!("DIAG {i}: {}", d.kind);
+        for (i, line) in second.complaints().iter().enumerate() {
+            eprintln!("DIAG {i}: {line}");
         }
     }
     // The document is an error test on purpose: silence would be the bug.
     assert!(!second.diagnostics().is_empty());
     // The first complaints must agree with trip.log (TeX appends "." to
-    // every error line, which this engine's messages omit).  The rest of the
-    // transcript is still the frontier; see docs/notes/trip.md.
-    let first: Vec<String> = second
-        .diagnostics()
-        .iter()
-        .take(4)
-        .map(|d| d.kind.to_string())
-        .collect();
+    // every error line, which this engine's bare messages omit).  The fifth
+    // is the "! OK." that \showlists prints (tex.web:23729).  The rest of
+    // the transcript is still the frontier; see docs/notes/trip.md.
+    let first = &second.complaints()[..5];
     assert_eq!(
         first,
         [
@@ -428,6 +424,7 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
             "Missing number, treated as zero",
             "Insertions can only be added to a vbox",
             "Infinite glue shrinkage inserted from \\skip100",
+            "OK",
         ]
     );
 }
