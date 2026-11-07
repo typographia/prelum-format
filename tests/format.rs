@@ -377,8 +377,14 @@ fn trip_engine(path: &std::path::Path) -> Interpreter {
     it
 }
 
-/// The first pass dumps; the second pass loads the dump and skips everything
-/// the format established, which is the whole point of a format.
+/// The first pass dumps; the second pass loads the dump, skips everything the
+/// format established, and runs the rest of `trip.tex` to the end.
+///
+/// Reaching the end of the input is not the same as passing the trip test:
+/// `trip.tex` is written to provoke a specific transcript, and this engine
+/// still reports fewer complaints than the reference log (see
+/// `docs/notes/trip.md`).  What this pins is that no construct stops the run
+/// any more, so the transcript is the next thing to compare.
 #[test]
 fn trip_dumps_and_the_dump_carries_the_second_pass() {
     let Some(path) = trip_path() else {
@@ -393,35 +399,10 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     if fonts.exists() {
         second.set_font_source(Box::new(DirFonts(fonts)));
     }
-    second.push_source(Box::new(BytesSource::new(
-        "trip.tex",
-        trip_prefix(&path, 205),
-    )));
-    // \initex is defined by the format, so lines 12-91 are skipped; the run
-    // then opens the two write streams of line 94, moves the box of line 104,
-    // fires the insertion of line 122, sets the four leaders of lines 132-136,
-    // the mark of line 139, the \vadjust and its \special of line 145, the
-    // three paragraphs of line 140 that \everypar aborts, the insertions of
-    // lines 148 and 150, the page that line 150 fires, the \showthe's of
-    // lines 154-155, the hash-brace macro and its \ifdim of lines 159-161,
-    // the \valign of lines 174-189, whose rows are packed to \hsize and
-    // whose last row has a negative stretch, the discretionary break and
-    // \unkern of line 189, the four \vadjust's of lines 200-203 with their
-    // control spaces and \uchyph, and the \hbox of line 205 that sets its
-    // \sfcode.
-    //
-    // The source stops there on purpose.  Line 206 opens display math with
-    // $$\eqno^{}$$, and there is no math mode yet; the first line past this
-    // prefix is that frontier.
+    second.push_source(Box::new(
+        BytesSource::from_path(&path).expect("trip.tex is readable"),
+    ));
     assert_eq!(second.run(), Stop::EndOfInput);
-}
-
-/// The first `lines` lines of trip.tex, as the bytes a source is built from.
-fn trip_prefix(path: &std::path::Path, lines: usize) -> Vec<u8> {
-    let text = std::fs::read(path).expect("trip.tex is readable");
-    let mut prefix = Vec::new();
-    for line in text.split_inclusive(|b| *b == b'\n').take(lines) {
-        prefix.extend_from_slice(line);
-    }
-    prefix
+    // The document is an error test on purpose: silence would be the bug.
+    assert!(!second.diagnostics().is_empty());
 }
