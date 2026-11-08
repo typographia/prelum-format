@@ -409,6 +409,14 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
         for (i, line) in second.complaints().iter().enumerate() {
             eprintln!("DIAG {i}: {line}");
         }
+        // The byte offset names where a diagnostic came from; trip.tex's own
+        // errors name the line, so print that too.
+        let source = std::fs::read(&path).unwrap_or_default();
+        for (i, diagnostic) in second.diagnostics().iter().enumerate() {
+            let at = (diagnostic.span.start as usize).min(source.len());
+            let line = source[..at].iter().filter(|&&b| b == b'\n').count() + 1;
+            eprintln!("AT {i}: line {line}: {}", diagnostic.kind);
+        }
     }
     if let Some(path) = std::env::var_os("PRELUM_TRIP_TRACE") {
         std::fs::write(path, second.transcript()).expect("the transcript is written");
