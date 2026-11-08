@@ -412,7 +412,7 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
         Node::Write(x) => {
             w.u8(14);
             w.i32(x.stream);
-            w.blob(&x.text);
+            write_plain_tokens(w, &x.tokens);
         }
         Node::Leaders(l) => {
             w.u8(10);
@@ -520,11 +520,11 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
         }
         14 => {
             let stream = r.i32()?;
-            let n = r.u32()? as usize;
-            if n > r.remaining() {
-                return Err(FormatError::Truncated);
-            }
-            Node::write(stream, r.bytes(n)?.to_vec())
+            let tokens = read_tokens(r, interner)?
+                .into_iter()
+                .map(|(token, _)| token)
+                .collect();
+            Node::write(stream, tokens)
         }
         13 => Node::Adjust(read_nodes(r, interner)?),
         15 => Node::SavePos,
