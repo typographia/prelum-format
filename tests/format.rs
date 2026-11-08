@@ -410,6 +410,9 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
             eprintln!("DIAG {i}: {line}");
         }
     }
+    if let Some(path) = std::env::var_os("PRELUM_TRIP_TRACE") {
+        std::fs::write(path, second.transcript()).expect("the transcript is written");
+    }
     // The document is an error test on purpose: silence would be the bug.
     assert!(!second.diagnostics().is_empty());
     // The first complaints must agree with trip.log (TeX appends "." to
