@@ -3,7 +3,7 @@
 //! Test names follow the obligations in spec/format.allium.
 
 use prelum_expand::eqtb::{Code, DimenPar, GluePar, IntPar, ToksPar, REGISTERS};
-use prelum_expand::{DiagnosticKind, FontSource, Interpreter, Meaning, Stop};
+use prelum_expand::{DiagnosticKind, FileSink, FileSource, FontSource, Interpreter, Meaning, Stop};
 use prelum_font_tfm::Tfm;
 use prelum_format::{load, save, FormatError, MAGIC};
 use prelum_input::{BytesSource, Catcode, CatcodeTable, NameKind};
@@ -365,6 +365,33 @@ fn trip_fonts() -> std::path::PathBuf {
         .join("../../../refs/engines/tectonic/tests/trip")
 }
 
+/// The files `trip.tex` writes and reads again: it builds `tripos.tex` with
+/// `\openout` and three `\write`s, closes it inside a `\shipout`, and
+/// `\input`s it again at line 211.  Both passes share one map, so the second
+/// pass reads what the document wrote.
+#[derive(Clone, Default)]
+struct TripFiles(std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>>>);
+
+impl FileSource for TripFiles {
+    fn read(&mut self, name: &str) -> Option<Vec<u8>> {
+        let map = self.0.borrow();
+        // `\input` adds `.tex` when the name has no extension, as the CLI's
+        // search does; `\openout` wrote the file with one.
+        map.get(name)
+            .or_else(|| map.get(&format!("{name}.tex")))
+            .cloned()
+    }
+}
+
+impl FileSink for TripFiles {
+    fn write(&mut self, name: &str, text: &str) -> bool {
+        self.0
+            .borrow_mut()
+            .insert(name.to_string(), text.as_bytes().to_vec());
+        true
+    }
+}
+
 fn trip_engine(path: &std::path::Path) -> Interpreter {
     let mut it = Interpreter::new(CatcodeTable::plain());
     let fonts = trip_fonts();
@@ -390,11 +417,16 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
     let Some(path) = trip_path() else {
         return;
     };
+    let files = TripFiles::default();
     let mut first = trip_engine(&path);
+    first.set_file_source(Box::new(files.clone()));
+    first.set_file_sink(Box::new(files.clone()));
     assert_eq!(first.run(), Stop::Dumped);
     let bytes = save(&first);
 
     let mut second = load(&bytes).expect("trip.fmt loads");
+    second.set_file_source(Box::new(files.clone()));
+    second.set_file_sink(Box::new(files.clone()));
     let fonts = trip_fonts();
     if fonts.exists() {
         second.set_font_source(Box::new(DirFonts(fonts)));
