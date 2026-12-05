@@ -23,9 +23,10 @@ use prelum_expand::eqtb::{
     DimenPar, GluePar, IntPar, MathSize, Primitive, ToksPar, MATH_FAMILIES, REGISTERS,
 };
 use prelum_expand::{Eqtb, Font, Interaction, Interpreter, Macro};
+use prelum_expand::FontMetrics;
 use prelum_font_tfm::Tfm;
 use prelum_hyphen::LANGUAGES;
-use prelum_input::{Catcode, CatcodeTable, Cs, Interner, NameKind};
+use prelum_input::{name_code, Catcode, CatcodeTable, Cs, Interner, NameKind, Personality};
 
 use bytes::{fnv1a, Reader, Writer};
 
@@ -34,14 +35,14 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 9;
 
 /// The identity of the state this module writes.
 ///
 /// Any change to a section -- a field added, a tag renumbered, a table resized
 /// -- MUST change this string.  It is hashed into the header, so a format
 /// written by one build is refused by another instead of being misread.
-const ENGINE: &str = "prelum 0.0.1 format 4";
+const ENGINE: &str = "prelum 0.0.1 format 9";
 
 /// The hash of [ENGINE] and of the primitive table.
 ///
@@ -132,6 +133,9 @@ pub fn save(engine: &Interpreter) -> Vec<u8> {
     out.raw(MAGIC);
     out.u32(VERSION);
     out.u64(engine_hash());
+    // Which engine wrote the file: a format is a memory image of one
+    // personality's eqtb, so it is refused by the other (docs/08 F10).
+    out.u8(engine.personality().as_u8());
     out.u32(u32::try_from(payload.len()).expect("a payload is shorter than 4 GiB"));
     out.u64(fnv1a(&payload));
     out.raw(&payload);
@@ -216,9 +220,15 @@ fn fonts(eqtb: &Eqtb) -> Writer {
         w.i32(font.skew_char);
         w.i32(font.size);
         match &font.metrics {
-            Some(tfm) => {
+            Some(FontMetrics::Tfm(tfm)) => {
                 w.u8(1);
                 w.blob(&tfm.to_bytes());
+            }
+            // A native font carries its program, not a metric table; the
+            // record's size is all the reader needs to rebuild the metrics.
+            Some(FontMetrics::OpenType(font)) => {
+                w.u8(2);
+                w.blob(font.program());
             }
             None => w.u8(0),
         }
@@ -332,7 +342,19 @@ fn hyphenation(engine: &Interpreter) -> Writer {
 fn catcodes(lexer: &prelum_input::Lexer) -> Writer {
     let mut w = Writer::new();
     for ch in 0..=255u8 {
-        w.u8(lexer.catcodes().get(ch).as_u8());
+        w.u8(lexer.catcodes().get(u32::from(ch)).as_u8());
+    }
+    // The sparse part above 255 (docs/08 F7).  It is part of the state: a
+    // format that used `\catcode` on a scalar has to come back with it.
+    let above: Vec<(u32, u8)> = lexer
+        .catcodes()
+        .above()
+        .map(|(code, cat)| (code, cat.as_u8()))
+        .collect();
+    w.u32(u32::try_from(above.len()).expect("fewer than 4 Gi entries"));
+    for (code, cat) in above {
+        w.u32(code);
+        w.u8(cat);
     }
     match lexer.endlinechar() {
         Some(ch) => {
@@ -363,6 +385,10 @@ pub fn load(bytes: &[u8]) -> Result<Interpreter, FormatError> {
     if r.u64()? != engine_hash() {
         return Err(FormatError::Engine);
     }
+    let personality =
+        Personality::from_u8(r.u8()?).ok_or(FormatError::Malformed {
+            what: "a personality",
+        })?;
     let len = r.u32()? as usize;
     let expected = r.u64()?;
     let payload = r.bytes(len)?;
@@ -388,7 +414,7 @@ pub fn load(bytes: &[u8]) -> Result<Interpreter, FormatError> {
 
     let (catcodes, endline) = read_catcodes(&mut s_catcodes)?;
     s_catcodes.finish("catcodes")?;
-    let mut engine = Interpreter::new(catcodes);
+    let mut engine = Interpreter::with_personality(personality, catcodes);
     engine.expander_mut().lexer_mut().set_endlinechar(endline);
 
     read_names(
@@ -474,9 +500,12 @@ fn read_names(r: &mut Reader<'_>, interner: &mut Interner) -> Result<(), FormatE
             }
         };
         let name = r.blob()?;
-        let cs = match (kind, name) {
-            (NameKind::Single, [ch]) => interner.intern_single(*ch),
-            (NameKind::Active, [ch]) => interner.intern_active(*ch),
+        // A single-character name is its byte below 256 and its UTF-8
+        // form above it, so the kind is what decides the namespace, not the
+        // length of the blob.
+        let cs = match (kind, name_code(name)) {
+            (NameKind::Single, Some(code)) => interner.intern_single(code),
+            (NameKind::Active, Some(code)) => interner.intern_active(code),
             (NameKind::Multi, _) => interner.intern_multi(name),
             _ => {
                 return Err(FormatError::Malformed {
@@ -555,7 +584,16 @@ fn read_fonts(r: &mut Reader<'_>, eqtb: &mut Eqtb, interner: &Interner) -> Resul
             0 => None,
             1 => {
                 let image = r.blob()?;
-                Some(Tfm::parse(image)?.at(size))
+                Some(FontMetrics::Tfm(Tfm::parse(image)?.at(size)))
+            }
+            2 => {
+                let program = r.blob()?;
+                let font = prelum_font_otf::OtfFont::parse(program, size).map_err(|_| {
+                    FormatError::Malformed {
+                        what: "an OpenType font",
+                    }
+                })?;
+                Some(FontMetrics::OpenType(std::sync::Arc::new(font)))
             }
             tag => {
                 return Err(FormatError::BadTag {
@@ -630,7 +668,7 @@ fn read_registers(
         let v = codec::read_glue(r)?;
         eqtb.set_mu_skip(i, v, true);
     }
-    codec::read_codes(r, eqtb)
+    codec::read_codes(r, eqtb, interner)
 }
 
 fn read_scalars(r: &mut Reader<'_>, eqtb: &mut Eqtb) -> Result<(), FormatError> {
@@ -716,7 +754,18 @@ fn read_catcodes(r: &mut Reader<'_>) -> Result<(CatcodeTable, Option<u8>), Forma
     let mut table = CatcodeTable::plain();
     for ch in 0..=255u8 {
         let cat = Catcode::from_u8(r.u8()?).ok_or(FormatError::Malformed { what: "a catcode" })?;
-        table.set(ch, cat);
+        table.set(u32::from(ch), cat);
+    }
+    let n = r.u32()? as usize;
+    if n > r.remaining() {
+        return Err(FormatError::Truncated);
+    }
+    for _ in 0..n {
+        let code = r.u32()?;
+        let cat = Catcode::from_u8(r.u8()?).ok_or(FormatError::Malformed { what: "a catcode" })?;
+        if code > 255 {
+            table.set(code, cat);
+        }
     }
     let endline = match r.u8()? {
         0 => None,

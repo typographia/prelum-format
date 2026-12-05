@@ -6,7 +6,7 @@ use prelum_expand::eqtb::{Code, DimenPar, GluePar, IntPar, ToksPar, REGISTERS};
 use prelum_expand::{DiagnosticKind, FileSink, FileSource, FontSource, Interpreter, Meaning, Stop};
 use prelum_font_tfm::Tfm;
 use prelum_format::{load, save, FormatError, MAGIC};
-use prelum_input::{BytesSource, Catcode, CatcodeTable, NameKind};
+use prelum_input::{BytesSource, Catcode, CatcodeTable, NameKind, Personality};
 
 struct Cmr10;
 
@@ -147,7 +147,7 @@ fn rule_success_a_macro_body_loses_its_source_position() {
     assert!(body.iter().all(|(_, span)| span.is_synthetic()));
     // The body itself survives.
     let tokens: Vec<String> = body.iter().map(|(t, _)| format!("{t:?}")).collect();
-    assert!(tokens[0].contains("Char(97"), "{tokens:?}");
+    assert!(tokens[0].contains("Char('a'"), "{tokens:?}");
     assert!(tokens[1].contains("Param(1)"), "{tokens:?}");
 }
 
@@ -200,10 +200,14 @@ fn rule_success_the_catcodes_survive() {
     let back = reload(&it);
     let (a, b) = (it.expander().lexer(), back.expander().lexer());
     for ch in 0..=255u8 {
-        assert_eq!(a.catcodes().get(ch), b.catcodes().get(ch), "{ch}");
+        assert_eq!(
+            a.catcodes().get(u32::from(ch)),
+            b.catcodes().get(u32::from(ch)),
+            "{ch}"
+        );
     }
     assert_eq!(a.endlinechar(), b.endlinechar());
-    assert_eq!(b.catcodes().get(b'~'), Catcode::Active);
+    assert_eq!(b.catcodes().get(u32::from(b'~')), Catcode::Active);
 }
 
 #[test]
@@ -219,7 +223,13 @@ fn rule_success_every_font_keeps_its_metrics() {
         let i = u16::try_from(i).expect("few fonts");
         assert_eq!(a.font(i), b.font(i), "font {i}");
     }
-    let tfm = b.font(1).metrics.as_ref().expect("cmr10");
+    let tfm = b
+        .font(1)
+        .metrics
+        .as_ref()
+        .expect("cmr10")
+        .tfm()
+        .expect("a TFM image");
     let bytes = std::fs::read(tfm_path()).expect("cmr10.tfm");
     let original = Tfm::parse(&bytes).expect("a valid TFM");
     assert_eq!(
@@ -305,11 +315,13 @@ fn rule_success_a_corrupt_format_is_refused() {
     // A catcode of 255 is not a catcode.  The checksum is repaired so that the
     // section reader is what refuses the file, not the header.
     let mut bad_catcode = good.clone();
-    let at = bad_catcode.len() - 3;
+    // The catcode section ends with 256 codes, the sparse count and the
+    // endline character, so the last of the 256 is seven bytes from the end.
+    let at = bad_catcode.len() - 7;
     bad_catcode[at] = 255;
-    let payload_at = MAGIC.len() + 4 + 8 + 4 + 8;
+    let payload_at = MAGIC.len() + 4 + 8 + 1 + 4 + 8;
     let sum = fnv1a(&bad_catcode[payload_at..]);
-    bad_catcode[MAGIC.len() + 4 + 8 + 4..payload_at].copy_from_slice(&sum.to_be_bytes());
+    bad_catcode[MAGIC.len() + 4 + 8 + 1 + 4..payload_at].copy_from_slice(&sum.to_be_bytes());
     assert!(matches!(
         load(&bad_catcode),
         Err(FormatError::Malformed { .. })
@@ -470,4 +482,72 @@ fn trip_dumps_and_the_dump_carries_the_second_pass() {
             "OK",
         ]
     );
+}
+
+#[test]
+fn rule_success_a_format_keeps_its_personality() {
+    let mut it = Interpreter::plain_with_personality(Personality::XeTeX, CatcodeTable::plain());
+    it.push_source(Box::new(BytesSource::new("test", b"\\relax".to_vec())));
+    it.run();
+    let loaded = reload(&it);
+    assert_eq!(loaded.personality(), Personality::XeTeX);
+}
+
+#[test]
+fn rule_success_a_wide_catcode_survives_a_dump() {
+    // The sparse part of the table is state (docs/08 F7): a format that
+    // made U+1F600 active has to come back with it active.
+    let mut it = Interpreter::plain_with_personality(Personality::XeTeX, CatcodeTable::plain());
+    it.push_source(Box::new(BytesSource::new(
+        "test",
+        "\\catcode`\u{1F600}=13".as_bytes().to_vec(),
+    )));
+    it.run();
+    let loaded = reload(&it);
+    assert_eq!(
+        loaded.expander().lexer().catcodes().get(0x1F600),
+        Catcode::Active
+    );
+}
+
+#[test]
+fn rule_success_wide_case_codes_survive_a_dump() {
+    // The part of the case tables above 255 is state too: xetex keeps
+    // `\lccode`, `\uccode` and `\sfcode` by scalar (xetex.web:5654), and
+    // `load-unicode-data` fills them while latex.ltx is building.
+    let mut it =
+        Interpreter::plain_with_personality(Personality::XeTeX, CatcodeTable::plain());
+    it.push_source(Box::new(BytesSource::new(
+        "test",
+        "\\lccode\"10FFFF=\"10FFFE \\uccode\"10FFFF=\"10FFFD \\sfcode\"10FFFF=999"
+            .as_bytes()
+            .to_vec(),
+    )));
+    it.run();
+    let mut back = reload(&it);
+    let out = run_more(
+        &mut back,
+        "\\message{[\\the\\lccode\"10FFFF][\\the\\uccode\"10FFFF][\\the\\sfcode\"10FFFF]}",
+    );
+    assert_eq!(out, "[1114110][1114109][999]");
+}
+
+#[test]
+fn rule_success_a_wide_math_code_survives_a_dump() {
+    // The scalar-keyed math table is state (docs/08 F11's rule for catcodes
+    // applies here too): a format written after \Umathcode has to restore
+    // both the entry and the wide \Umathchardef meaning.
+    let mut it =
+        Interpreter::plain_with_personality(Personality::XeTeX, CatcodeTable::plain());
+    it.push_source(Box::new(BytesSource::new(
+        "test",
+        "\\Umathcode`A=7 1 65 \\Umathcodenum`\u{1F600}=39845953 \\Umathchardef\\w=0 2 65 \\XeTeXinterchartoks 1 2={ab}".as_bytes().to_vec(),
+    )));
+    it.run();
+    let mut back = reload(&it);
+    let out = run_more(
+        &mut back,
+        "\\message{[\\the\\Umathcodenum`A][\\the\\Umathcodenum`\u{1F600}][\\the\\w][\\the\\XeTeXinterchartoks 1 2]}",
+    );
+    assert_eq!(out, "[31457345][39845953][33554497][ab]");
 }

@@ -49,7 +49,7 @@ fn write_token(w: &mut Writer, token: Token) {
     match token {
         Token::Char(ch, cat) => {
             w.u8(0);
-            w.u8(ch);
+            w.u32(ch as u32);
             w.u8(cat.as_u8());
         }
         Token::Cs(cs) => {
@@ -80,7 +80,8 @@ pub(crate) fn read_tokens(
     for _ in 0..n {
         let token = match r.u8()? {
             0 => {
-                let ch = r.u8()?;
+                let ch = char::from_u32(r.u32()?)
+                    .ok_or_else(|| out_of_range("a character", 0))?;
                 let cat = Catcode::from_u8(r.u8()?).ok_or_else(|| out_of_range("a catcode", 0))?;
                 Token::Char(ch, cat)
             }
@@ -128,16 +129,16 @@ pub(crate) fn write_meaning(w: &mut Writer, m: &Meaning) {
         }
         Meaning::Char(c) => {
             w.u8(7);
-            w.u8(c);
+            w.u32(c as u32);
         }
         Meaning::CharToken { ch, cat } => {
             w.u8(8);
-            w.u8(ch);
+            w.u32(ch as u32);
             w.u8(cat.as_u8());
         }
         Meaning::MathChar(v) => {
             w.u8(9);
-            w.u16(v);
+            w.u32(v);
         }
         Meaning::Toks(i) => {
             w.u8(10);
@@ -166,6 +167,10 @@ pub(crate) fn write_meaning(w: &mut Writer, m: &Meaning) {
         Meaning::ToksPar(p) => {
             w.u8(16);
             w.u8(u8::try_from(p.index()).expect("fewer than 256 token parameters"));
+        }
+        Meaning::UMathChar(v) => {
+            w.u8(17);
+            w.u32(v);
         }
     }
 }
@@ -204,13 +209,17 @@ pub(crate) fn read_meaning(r: &mut Reader<'_>, macros: &[MacroId]) -> Result<Mea
         4 => Meaning::Count(r.u16()?),
         5 => Meaning::Dimen(r.u16()?),
         6 => Meaning::Font(r.u16()?),
-        7 => Meaning::Char(r.u8()?),
+        7 => Meaning::Char(
+            char::from_u32(r.u32()?)
+                .ok_or_else(|| out_of_range("a character", 0))?,
+        ),
         8 => {
-            let ch = r.u8()?;
+            let ch = char::from_u32(r.u32()?)
+                .ok_or_else(|| out_of_range("a character", 0))?;
             let cat = Catcode::from_u8(r.u8()?).ok_or_else(|| out_of_range("a catcode", 0))?;
             Meaning::CharToken { ch, cat }
         }
-        9 => Meaning::MathChar(r.u16()?),
+        9 => Meaning::MathChar(r.u32()?),
         10 => Meaning::Toks(r.u16()?),
         11 => Meaning::Skip(r.u16()?),
         12 => Meaning::MuSkip(r.u16()?),
@@ -218,6 +227,7 @@ pub(crate) fn read_meaning(r: &mut Reader<'_>, macros: &[MacroId]) -> Result<Mea
         14 => Meaning::DimenPar(slot(DimenPar::ALL, r.u8()?, "a dimension parameter")?),
         15 => Meaning::GluePar(slot(GluePar::ALL, r.u8()?, "a glue parameter")?),
         16 => Meaning::ToksPar(slot(ToksPar::ALL, r.u8()?, "a token parameter")?),
+        17 => Meaning::UMathChar(r.u32()?),
         tag => return Err(bad("a meaning", tag)),
     })
 }
@@ -387,6 +397,26 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
                 w.u8(c);
             }
         }
+        Node::Word(word) => {
+            w.u8(18);
+            w.u16(word.font);
+            w.u32(u32::try_from(word.chars.len()).expect("a word has at most 4 Gi characters"));
+            for &ch in &word.chars {
+                w.u32(ch);
+            }
+            w.i32(word.dims.width);
+            w.i32(word.dims.height);
+            w.i32(word.dims.depth);
+            w.u8(u8::from(word.right_to_left));
+            w.u32(u32::try_from(word.glyphs.len()).expect("a word has at most 4 Gi glyphs"));
+            for glyph in &word.glyphs {
+                w.u16(glyph.glyph);
+                w.i32(glyph.advance);
+                w.i32(glyph.x_offset);
+                w.i32(glyph.y_offset);
+                w.u32(glyph.cluster);
+            }
+        }
         Node::Ins(ins) => {
             w.u8(9);
             w.u8(ins.class);
@@ -542,6 +572,36 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
             before: r.u8()? != 0,
             width: r.i32()?,
         }),
+        18 => {
+            let font = r.u16()?;
+            let n = r.u32()? as usize;
+            if n > r.remaining() {
+                return Err(FormatError::Truncated);
+            }
+            let mut chars = Vec::with_capacity(n);
+            for _ in 0..n {
+                chars.push(r.u32()?);
+            }
+            let dims = prelum_box::Dimensions::new(r.i32()?, r.i32()?, r.i32()?);
+            let right_to_left = r.u8()? != 0;
+            let n = r.u32()? as usize;
+            // Eighteen bytes a glyph, so a count larger than the bytes left
+            // is truncated input rather than an allocation to make.
+            if n > r.remaining() / 18 {
+                return Err(FormatError::Truncated);
+            }
+            let mut glyphs = Vec::with_capacity(n);
+            for _ in 0..n {
+                glyphs.push(prelum_box::ShapedGlyph {
+                    glyph: r.u16()?,
+                    advance: r.i32()?,
+                    x_offset: r.i32()?,
+                    y_offset: r.i32()?,
+                    cluster: r.u32()?,
+                });
+            }
+            Node::word(font, chars, glyphs, dims, right_to_left)
+        }
         11 => {
             let class = r.u8()?;
             let text = read_tokens(r, interner)?
@@ -562,16 +622,74 @@ pub(crate) fn write_codes(w: &mut Writer, eqtb: &prelum_expand::Eqtb) {
             w.i32(eqtb.code(*kind, ch));
         }
     }
+    // The part of `\lccode`, `\uccode` and `\sfcode` above 255: xetex keeps
+    // those tables by scalar (xetex.web:5654), so a format that set a wide
+    // mapping has to come back with it.
+    for kind in [Code::Lower, Code::Upper, Code::SpaceFactor] {
+        let wide = eqtb.wide_codes(kind);
+        w.u32(u32::try_from(wide.len()).expect("fewer than 4 Gi entries"));
+        for (&ch, &value) in wide {
+            w.u32(ch);
+            w.i32(value);
+        }
+    }
+    // XeTeX's scalar-keyed tables are part of the image too: a format that
+    // set \Umathcode for a character above 255 has to come back with it.
+    let math = eqtb.wide_math_codes();
+    w.u32(u32::try_from(math.len()).expect("fewer than 4 Gi entries"));
+    for (&ch, &value) in math {
+        w.u32(ch);
+        w.u32(value);
+    }
+    let del = eqtb.wide_del_codes();
+    w.u32(u32::try_from(del.len()).expect("fewer than 4 Gi entries"));
+    for (&ch, &value) in del {
+        w.u32(ch);
+        w.u32(value);
+    }
+    let inter = eqtb.inter_char_toks_map();
+    w.u32(u32::try_from(inter.len()).expect("fewer than 4 Gi entries"));
+    for (&key, tokens) in inter {
+        w.u32(key);
+        write_tokens(w, tokens);
+    }
 }
 
 pub(crate) fn read_codes(
     r: &mut Reader<'_>,
     eqtb: &mut prelum_expand::Eqtb,
+    interner: &Interner,
 ) -> Result<(), FormatError> {
     for kind in Code::ALL {
         for ch in 0..=255u8 {
             eqtb.set_code(*kind, ch, r.i32()?, true);
         }
+    }
+    for kind in [Code::Lower, Code::Upper, Code::SpaceFactor] {
+        let wide = r.u32()?;
+        for _ in 0..wide {
+            let ch = r.u32()?;
+            let value = r.i32()?;
+            eqtb.restore_wide_code(kind, ch, value);
+        }
+    }
+    let math = r.u32()?;
+    for _ in 0..math {
+        let ch = r.u32()?;
+        let value = r.u32()?;
+        eqtb.restore_wide_math(ch, value);
+    }
+    let del = r.u32()?;
+    for _ in 0..del {
+        let ch = r.u32()?;
+        let value = r.u32()?;
+        eqtb.restore_wide_del(ch, value);
+    }
+    let inter = r.u32()?;
+    for _ in 0..inter {
+        let key = r.u32()?;
+        let tokens = read_tokens(r, interner)?;
+        eqtb.restore_inter_char_toks(key, tokens);
     }
     Ok(())
 }
