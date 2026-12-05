@@ -35,7 +35,7 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// The identity of the state this module writes.
 ///
@@ -219,6 +219,15 @@ fn fonts(eqtb: &Eqtb) -> Writer {
         w.i32(font.hyphen_char);
         w.i32(font.skew_char);
         w.i32(font.size);
+        // The per-character integers (`\efcode`, `\lpcode`, ...): they live
+        // on the font, so a format that set them must restore them
+        // (pdftex web, assign_font_int).
+        w.u32(u32::try_from(font.char_codes.len()).expect("fewer than 4 Gi codes"));
+        for (&(kind, ch), &value) in &font.char_codes {
+            w.u8(kind);
+            w.u32(ch);
+            w.i32(value);
+        }
         match &font.metrics {
             Some(FontMetrics::Tfm(tfm)) => {
                 w.u8(1);
@@ -580,6 +589,17 @@ fn read_fonts(r: &mut Reader<'_>, eqtb: &mut Eqtb, interner: &Interner) -> Resul
         let hyphen_char = r.i32()?;
         let skew_char = r.i32()?;
         let size = r.i32()?;
+        let code_count = r.u32()? as usize;
+        if code_count > r.remaining() {
+            return Err(FormatError::Truncated);
+        }
+        let mut char_codes = std::collections::BTreeMap::new();
+        for _ in 0..code_count {
+            let kind = r.u8()?;
+            let ch = r.u32()?;
+            let value = r.i32()?;
+            char_codes.insert((kind, ch), value);
+        }
         let metrics = match r.u8()? {
             0 => None,
             1 => {
@@ -608,7 +628,7 @@ fn read_fonts(r: &mut Reader<'_>, eqtb: &mut Eqtb, interner: &Interner) -> Resul
             params,
             hyphen_char,
             skew_char,
-            char_codes: Default::default(),
+            char_codes,
             size,
             metrics,
         };

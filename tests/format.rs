@@ -211,6 +211,18 @@ fn rule_success_the_catcodes_survive() {
 }
 
 #[test]
+fn rule_success_every_font_keeps_its_char_codes() {
+    if !tfm_path().exists() {
+        return;
+    }
+    let it = engine(r"\font\a=cmr10 \lpcode\a`a=100 \efcode\a`b=900");
+    let back = reload(&it);
+    let (a, b) = (it.expander().eqtb(), back.expander().eqtb());
+    assert_eq!(a.font(1).char_codes, b.font(1).char_codes);
+    assert!(!a.font(1).char_codes.is_empty(), "the test sets codes");
+}
+
+#[test]
 fn rule_success_every_font_keeps_its_metrics() {
     if !tfm_path().exists() {
         return;
