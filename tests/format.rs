@@ -563,3 +563,24 @@ fn rule_success_a_wide_math_code_survives_a_dump() {
     );
     assert_eq!(out, "[31457345][39845953][33554497][ab]");
 }
+
+#[test]
+fn rule_success_the_saved_hyphenation_codes_travel() {
+    // `\savinghyphcodes` keeps the \lccode values with the patterns
+    // (etex.ch:6230); a loaded format must hyphenate with them even though
+    // its current \lccode no longer maps `a`.
+    if !tfm_path().exists() {
+        return;
+    }
+    let it = engine(
+        r"\font\a=cmr10 \a \savinghyphcodes=1 \lccode`a=`a \patterns{a1a} \lccode`a=0",
+    );
+    let saved = *it
+        .hyphenation()
+        .hyph_codes(0)
+        .expect("the patterns saved the codes");
+    let back = reload(&it);
+    assert_eq!(back.hyphenation().hyph_codes(0).copied(), Some(saved));
+    assert_eq!(saved[usize::from(b'a')], b'a');
+    assert_eq!(back.expander().eqtb().code(Code::Lower, b'a'), 0);
+}

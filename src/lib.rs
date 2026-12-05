@@ -35,7 +35,7 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// The identity of the state this module writes.
 ///
@@ -343,6 +343,17 @@ fn hyphenation(engine: &Interpreter) -> Writer {
         for (word, positions) in exceptions {
             w.blob(word);
             w.blob(positions);
+        }
+        // e-TeX's saved hyphenation codes travel with the language's
+        // patterns (etex.ch:6230).
+        match tables.hyph_codes(lang) {
+            Some(codes) => {
+                w.u8(1);
+                for code in codes {
+                    w.u8(*code);
+                }
+            }
+            None => w.u8(0),
         }
     }
     w
@@ -766,6 +777,23 @@ fn read_hyphenation(
             let word = r.blob()?;
             let positions = r.blob()?;
             tables.insert_exception(lang, word, positions);
+        }
+        // e-TeX's saved hyphenation codes, when `\savinghyphcodes` kept any.
+        match r.u8()? {
+            0 => {}
+            1 => {
+                let mut codes = [0u8; 256];
+                for code in &mut codes {
+                    *code = r.u8()?;
+                }
+                tables.set_hyph_codes(lang, codes);
+            }
+            tag => {
+                return Err(FormatError::BadTag {
+                    what: "hyphenation codes",
+                    tag,
+                })
+            }
         }
     }
     Ok(())
