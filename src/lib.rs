@@ -608,6 +608,7 @@ fn read_fonts(r: &mut Reader<'_>, eqtb: &mut Eqtb, interner: &Interner) -> Resul
             params,
             hyphen_char,
             skew_char,
+            char_codes: Default::default(),
             size,
             metrics,
         };
