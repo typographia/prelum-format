@@ -430,6 +430,10 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             w.u8(u8::from(m.before));
             w.i32(m.width);
         }
+        Node::Tag(id) => {
+            w.u8(17);
+            w.u32(*id);
+        }
     }
 }
 
@@ -533,6 +537,7 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
         }
         13 => Node::Adjust(read_nodes(r, interner)?),
         15 => Node::SavePos,
+        17 => Node::Tag(r.u32()?),
         16 => Node::Math(prelum_box::MathNode {
             before: r.u8()? != 0,
             width: r.i32()?,
