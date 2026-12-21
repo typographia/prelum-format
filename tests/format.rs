@@ -195,6 +195,35 @@ fn rule_success_every_register_keeps_its_value() {
 }
 
 #[test]
+fn rule_success_an_every_job_runs_when_the_run_starts() {
+    // `main_control` begins by reading `\everyjob` (tex.web:20041), so the
+    // list a format carries runs before the document, and only for the run's
+    // one start: a second source does not start a second job.
+    let it = engine(r"\everyjob{\advance\count254 by 1}");
+    let mut back = reload(&it);
+    assert_eq!(run_more(&mut back, r"\message{\the\count254}"), "1");
+    assert_eq!(run_more(&mut back, r"\message{\the\count254}"), "1");
+}
+
+#[test]
+fn rule_success_an_enhancement_is_disabled_by_a_dump() {
+    // e-TeX disables every enhancement at dump time (etex.ch:3232), so the
+    // switch comes back off however the writing run left it.
+    let it = engine(r"\TeXXeTstate=1");
+    let mut back = reload(&it);
+    assert_eq!(
+        back.expander().eqtb().int_par(IntPar::TeXXeTstate),
+        0,
+        "a dump never carries an enhancement switch on"
+    );
+    // The loaded run can enable it again.
+    assert_eq!(
+        run_more(&mut back, r"\TeXXeTstate=1 \message{\the\TeXXeTstate}"),
+        "1"
+    );
+}
+
+#[test]
 fn rule_success_the_catcodes_survive() {
     let it = engine(r"\catcode`~=13 \catcode`A=11 \endlinechar=10");
     let back = reload(&it);
@@ -583,4 +612,61 @@ fn rule_success_the_saved_hyphenation_codes_travel() {
     assert_eq!(back.hyphenation().hyph_codes(0).copied(), Some(saved));
     assert_eq!(saved[usize::from(b'a')], b'a');
     assert_eq!(back.expander().eqtb().code(Code::Lower, b'a'), 0);
+}
+
+// ------------------------------------------------------- the format source
+
+/// `plain.tex` served as a file, so a test builds a format the way `-ini`
+/// does: from the source, under INITEX's catcode table.
+struct PlainFromDisk;
+
+impl FileSource for PlainFromDisk {
+    fn read(&mut self, name: &str) -> Option<Vec<u8>> {
+        let name = name.strip_suffix(".tex").unwrap_or(name);
+        if name != "plain" {
+            return None;
+        }
+        std::fs::read(plain_tex_path()).ok()
+    }
+}
+
+fn plain_tex_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../prelum-expand/plain.tex")
+}
+
+#[test]
+fn rule_success_a_format_build_installs_plain_from_its_file() {
+    // INITEX makes every character "other" except `\`, `%`, space,
+    // end-of-line and the letters (tex.web:4838), so `{`, `}` and `#` are
+    // ordinary characters until a format assigns them.  A format source
+    // that does not make those assignments can only run under a host that
+    // pre-sets the table, which is what this test forbids: the file is read
+    // under INITEX and must leave the state plain needs.
+    let mut it = Interpreter::with_personality(Personality::PdfTeX, CatcodeTable::initex());
+    it.set_file_source(Box::new(PlainFromDisk));
+    it.push_source(Box::new(BytesSource::new(
+        "<ini>",
+        b"\\input plain\\dump".to_vec(),
+    )));
+    assert_eq!(it.run(), Stop::Dumped, "the build ends with \\dump");
+
+    let catcodes = it.expander().lexer().catcodes();
+    assert_eq!(catcodes.get(u32::from(b'{')), Catcode::BeginGroup);
+    assert_eq!(catcodes.get(u32::from(b'}')), Catcode::EndGroup);
+    assert_eq!(catcodes.get(u32::from(b'#')), Catcode::Parameter);
+    assert_eq!(catcodes.get(u32::from(b'$')), Catcode::MathShift);
+    assert_eq!(catcodes.get(u32::from(b'&')), Catcode::AlignTab);
+    assert!(
+        matches!(meaning(&it, b"matrix"), Meaning::Macro(_)),
+        "a macro from plain.tex is defined by the build"
+    );
+
+    // And the format carries that state: a load serves the same macros under
+    // the same catcodes.
+    let back = reload(&it);
+    assert_eq!(
+        back.expander().lexer().catcodes().get(u32::from(b'{')),
+        Catcode::BeginGroup
+    );
+    assert!(matches!(meaning(&back, b"matrix"), Meaning::Macro(_)));
 }

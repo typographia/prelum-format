@@ -460,6 +460,10 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             w.u8(u8::from(m.before));
             w.i32(m.width);
         }
+        Node::Dir(kind) => {
+            w.u8(19);
+            w.u8(kind.code());
+        }
         Node::Tag(id) => {
             w.u8(17);
             w.u32(*id);
@@ -572,6 +576,12 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
             before: r.u8()? != 0,
             width: r.i32()?,
         }),
+        19 => {
+            let code = r.u8()?;
+            Node::Dir(prelum_box::DirKind::from_code(code).ok_or(FormatError::Malformed {
+                what: "direction kind",
+            })?)
+        }
         18 => {
             let font = r.u16()?;
             let n = r.u32()? as usize;

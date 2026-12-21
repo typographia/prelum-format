@@ -22,6 +22,7 @@ use prelum_box::Node;
 use prelum_expand::eqtb::{
     DimenPar, GluePar, IntPar, MathSize, Primitive, ToksPar, MATH_FAMILIES, REGISTERS,
 };
+use prelum_expand::eqtb::Letterspace;
 use prelum_expand::{Eqtb, Font, Interaction, Interpreter, Macro};
 use prelum_expand::FontMetrics;
 use prelum_font_tfm::Tfm;
@@ -35,14 +36,14 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 13;
 
 /// The identity of the state this module writes.
 ///
 /// Any change to a section -- a field added, a tag renumbered, a table resized
 /// -- MUST change this string.  It is hashed into the header, so a format
 /// written by one build is refused by another instead of being misread.
-const ENGINE: &str = "prelum 0.0.1 format 9";
+const ENGINE: &str = "prelum 0.0.1 format 10";
 
 /// The hash of [ENGINE] and of the primitive table.
 ///
@@ -212,6 +213,7 @@ fn fonts(eqtb: &Eqtb) -> Writer {
             None => w.u8(0),
         }
         w.blob(&font.name);
+        w.blob(&font.base_name);
         w.u32(u32::try_from(font.params.len()).expect("a parameter list is short"));
         for p in &font.params {
             w.i32(*p);
@@ -241,6 +243,14 @@ fn fonts(eqtb: &Eqtb) -> Writer {
             }
             None => w.u8(0),
         }
+        match font.letterspace {
+            Some(ls) => {
+                w.u8(1);
+                w.i32(ls.delta);
+                w.i32(ls.shift);
+            }
+            None => w.u8(0),
+        }
     }
     w
 }
@@ -263,7 +273,16 @@ fn registers(eqtb: &Eqtb) -> Writer {
         w.i32(eqtb.dimen(u16::try_from(i).expect("a register is in range")));
     }
     for p in IntPar::ALL {
-        w.i32(eqtb.int_par(*p));
+        // e-TeX disables every enhancement before it dumps (etex.ch:3232:
+        // `for j:=0 to eTeX_states-1 do eTeX_state(j):=0`), so a format never
+        // carries `\TeXXeTstate` on.  The test document relies on it: a
+        // direction directive after a load must be "Improper \beginL".
+        let value = if *p == IntPar::TeXXeTstate {
+            0
+        } else {
+            eqtb.int_par(*p)
+        };
+        w.i32(value);
     }
     for p in DimenPar::ALL {
         w.i32(eqtb.dimen_par(*p));
@@ -589,6 +608,7 @@ fn read_fonts(r: &mut Reader<'_>, eqtb: &mut Eqtb, interner: &Interner) -> Resul
             }
         };
         let name = r.blob()?.into();
+        let base_name = r.blob()?.into();
         let count = r.u32()? as usize;
         if count > r.remaining() {
             return Err(FormatError::Truncated);
@@ -633,15 +653,38 @@ fn read_fonts(r: &mut Reader<'_>, eqtb: &mut Eqtb, interner: &Interner) -> Resul
                 })
             }
         };
+        // The metric image stores the base widths; the letterspace amount
+        // widens them again, as `\letterspacefont` did before the dump.
+        let letterspace = match r.u8()? {
+            0 => None,
+            1 => Some(Letterspace {
+                delta: r.i32()?,
+                shift: r.i32()?,
+            }),
+            tag => {
+                return Err(FormatError::BadTag {
+                    what: "letterspace",
+                    tag,
+                })
+            }
+        };
+        let metrics = match (&metrics, letterspace) {
+            (Some(FontMetrics::Tfm(tfm)), Some(ls)) => {
+                Some(FontMetrics::Tfm(tfm.letterspaced(ls.delta, false)))
+            }
+            _ => metrics,
+        };
         let font = Font {
             id,
             name,
+            base_name,
             params,
             hyphen_char,
             skew_char,
             char_codes,
             size,
             metrics,
+            letterspace,
         };
         if i == 0 {
             *eqtb.font_mut(0) = font;
