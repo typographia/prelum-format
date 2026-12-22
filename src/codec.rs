@@ -428,7 +428,7 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
         }
         Node::Mark(m) => {
             w.u8(11);
-            w.u8(m.class);
+            w.u16(m.class);
             write_plain_tokens(w, &m.text);
         }
         Node::Special(s) => {
@@ -613,7 +613,7 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
             Node::word(font, chars, glyphs, dims, right_to_left)
         }
         11 => {
-            let class = r.u8()?;
+            let class = r.u16()?;
             let text = read_tokens(r, interner)?
                 .into_iter()
                 .map(|(token, _)| token)

@@ -2,6 +2,7 @@
 //!
 //! Test names follow the obligations in spec/format.allium.
 
+use prelum_box::Node;
 use prelum_expand::eqtb::{Code, DimenPar, GluePar, IntPar, ToksPar, REGISTERS};
 use prelum_expand::{DiagnosticKind, FileSink, FileSource, FontSource, Interpreter, Meaning, Stop};
 use prelum_font_tfm::Tfm;
@@ -323,6 +324,57 @@ fn rule_success_a_mark_survives_a_dump() {
         assert_eq!(a.box_register(i), b.box_register(i), "box {i}");
     }
     assert!(b.box_register(0).is_some());
+}
+
+#[test]
+fn rule_success_every_mark_class_survives_a_dump() {
+    // The mark node's class is part of the box list: classes above 255 and
+    // the maximum e-TeX class must survive the 16-bit encoding.
+    let it = engine(r"\setbox0=\vbox{\marks300{a}\marks32767{b}\hbox{}}");
+    let back = reload(&it);
+    let before = it.expander().eqtb().box_register(0).cloned();
+    let after = back.expander().eqtb().box_register(0).cloned();
+    assert_eq!(before, after);
+    let Some(Node::VList(v)) = after else {
+        panic!("box 0 is a vbox");
+    };
+    let classes: Vec<u16> = v
+        .list
+        .iter()
+        .filter_map(|node| match node {
+            Node::Mark(m) => Some(m.class),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(classes, [300, 32767]);
+}
+
+#[test]
+fn rule_success_every_mark_classes_state_survives_a_dump() {
+    // The current marks for class 0 live in the token parameters; the
+    // sparse non-zero classes must travel in their own section, including
+    // the split marks of the last \vsplit (etex.ch:5807, 5849).
+    let it = engine(
+        r"\vsize=200pt
+          \marks0{z}\marks1{alpha}\marks2{one}\hbox{A}\penalty-10000
+          \marks1{beta}\marks2{two}\hbox{B}\penalty-10000
+          \marks1{gamma}\hbox{C}\penalty-10000
+          \setbox0=\vbox{\marks1{s}\marks2{t}\hbox{\vrule height 6pt}}
+          \setbox1=\vsplit0 to 6pt",
+    );
+    let mut back = reload(&it);
+    let line = run_more(
+        &mut back,
+        r"\message{[\topmark][\firstmark][\botmark]%
+                    [\topmarks1][\firstmarks1][\botmarks1]%
+                    [\topmarks2][\firstmarks2][\botmarks2]%
+                    [\splitfirstmarks1][\splitbotmarks1]%
+                    [\splitfirstmarks2][\splitbotmarks2]}",
+    );
+    assert_eq!(
+        line,
+        "[z][z][z][beta][gamma][gamma][two][two][two][s][s][t][t]"
+    );
 }
 
 // ---------------------------------------------------------------- refusal

@@ -20,7 +20,8 @@ mod codec;
 
 use prelum_box::Node;
 use prelum_expand::eqtb::{
-    DimenPar, GluePar, IntPar, MathSize, Primitive, ToksPar, MATH_FAMILIES, REGISTERS,
+    DimenPar, GluePar, IntPar, MarkClassState, MathSize, Primitive, ToksPar, MATH_FAMILIES,
+    REGISTERS,
 };
 use prelum_expand::eqtb::Letterspace;
 use prelum_expand::{Eqtb, Font, Interaction, Interpreter, Macro};
@@ -36,14 +37,14 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 15;
 
 /// The identity of the state this module writes.
 ///
 /// Any change to a section -- a field added, a tag renumbered, a table resized
 /// -- MUST change this string.  It is hashed into the header, so a format
 /// written by one build is refused by another instead of being misread.
-const ENGINE: &str = "prelum 0.0.1 format 10";
+const ENGINE: &str = "prelum 0.0.1 format 12";
 
 /// The hash of [ENGINE] and of the primitive table.
 ///
@@ -154,6 +155,7 @@ fn payload(engine: &Interpreter) -> Vec<u8> {
     section(&mut out, registers(eqtb));
     section(&mut out, scalars(eqtb));
     section(&mut out, boxes(eqtb));
+    section(&mut out, marks(eqtb));
     section(&mut out, hyphenation(engine));
     section(&mut out, catcodes(lexer));
     out.finish()
@@ -346,6 +348,36 @@ fn boxes(eqtb: &Eqtb) -> Writer {
     w
 }
 
+/// The sparse current marks of the non-zero mark classes (etex.ch:5807).
+/// Class 0 is in the token parameters saved by [`registers`].
+fn marks(eqtb: &Eqtb) -> Writer {
+    let mut w = Writer::new();
+    let states: Vec<(u16, &MarkClassState)> = eqtb
+        .mark_class_states()
+        .filter(|(class, _)| *class != 0)
+        .collect();
+    w.u32(u32::try_from(states.len()).expect("fewer than 4 Gi mark classes"));
+    for (class, state) in states {
+        w.u16(class);
+        for value in [
+            &state.top,
+            &state.first,
+            &state.bot,
+            &state.split_first,
+            &state.split_bot,
+        ] {
+            match value {
+                Some(tokens) => {
+                    w.u8(1);
+                    codec::write_tokens(&mut w, tokens);
+                }
+                None => w.u8(0),
+            }
+        }
+    }
+    w
+}
+
 fn hyphenation(engine: &Interpreter) -> Writer {
     let mut w = Writer::new();
     let tables = engine.hyphenation();
@@ -447,6 +479,7 @@ pub fn load(bytes: &[u8]) -> Result<Interpreter, FormatError> {
     let mut s_registers = s.section()?;
     let mut s_scalars = s.section()?;
     let mut s_boxes = s.section()?;
+    let mut s_marks = s.section()?;
     let mut s_hyphen = s.section()?;
     let mut s_catcodes = s.section()?;
     s.finish("payload")?;
@@ -515,8 +548,15 @@ pub fn load(bytes: &[u8]) -> Result<Interpreter, FormatError> {
     }
     s_boxes.finish("boxes")?;
 
+    {
+        let (eqtb, lexer) = engine.expander_mut().parts_mut();
+        read_marks(&mut s_marks, eqtb, lexer.interner())?;
+    }
+    s_marks.finish("marks")?;
+
     read_hyphenation(&mut s_hyphen, engine.hyphenation_mut())?;
     s_hyphen.finish("hyphenation")?;
+    engine.mark_format_loaded();
 
     Ok(engine)
 }
@@ -789,6 +829,51 @@ fn read_boxes(
             }
         };
         eqtb.set_box_register(i, node, true);
+    }
+    Ok(())
+}
+
+fn read_marks(
+    r: &mut Reader<'_>,
+    eqtb: &mut Eqtb,
+    interner: &Interner,
+) -> Result<(), FormatError> {
+    let n = r.u32()? as usize;
+    if n > r.remaining() {
+        return Err(FormatError::Truncated);
+    }
+    for _ in 0..n {
+        let class = r.u16()?;
+        if class == 0 || usize::from(class) >= REGISTERS {
+            return Err(FormatError::OutOfRange {
+                what: "a mark class",
+                value: u32::from(class),
+            });
+        }
+        let mut values = [None, None, None, None, None];
+        for value in &mut values {
+            *value = match r.u8()? {
+                0 => None,
+                1 => Some(codec::read_tokens(r, interner)?),
+                tag => {
+                    return Err(FormatError::BadTag {
+                        what: "a mark value",
+                        tag,
+                    })
+                }
+            };
+        }
+        let [top, first, bot, split_first, split_bot] = values;
+        eqtb.set_mark_class_state(
+            class,
+            MarkClassState {
+                top,
+                first,
+                bot,
+                split_first,
+                split_bot,
+            },
+        );
     }
     Ok(())
 }
