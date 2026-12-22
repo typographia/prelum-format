@@ -666,6 +666,22 @@ fn rule_success_the_saved_hyphenation_codes_travel() {
     assert_eq!(back.expander().eqtb().code(Code::Lower, b'a'), 0);
 }
 
+#[test]
+fn rule_success_partokenname_travels_in_the_format() {
+    let it = engine(r"\catcode`\_=11 \partokenname\_par \dump");
+    assert_eq!(it.stop(), Some(Stop::Dumped));
+    let mut back = reload(&it);
+    let src = concat!(
+        "\\let\\origpar=\\par ",
+        "\\let\\_par=\\origpar ",
+        "\\def\\par{\\message{WRONG}} ",
+        "\\def\\_par{\\message{PAR}\\origpar} ",
+        "a\n\nb"
+    );
+    let out = run_more(&mut back, src);
+    assert_eq!(out, "PAR");
+}
+
 // ------------------------------------------------------- the format source
 
 /// `plain.tex` served as a file, so a test builds a format the way `-ini`

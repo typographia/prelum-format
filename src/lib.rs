@@ -37,14 +37,14 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 
 /// The identity of the state this module writes.
 ///
 /// Any change to a section -- a field added, a tag renumbered, a table resized
 /// -- MUST change this string.  It is hashed into the header, so a format
 /// written by one build is refused by another instead of being misread.
-const ENGINE: &str = "prelum 0.0.1 format 12";
+const ENGINE: &str = "prelum 0.0.1 format 16";
 
 /// The hash of [ENGINE] and of the primitive table.
 ///
@@ -153,7 +153,7 @@ fn payload(engine: &Interpreter) -> Vec<u8> {
     section(&mut out, fonts(eqtb));
     section(&mut out, meanings(eqtb, lexer.interner()));
     section(&mut out, registers(eqtb));
-    section(&mut out, scalars(eqtb));
+    section(&mut out, scalars(eqtb, engine.expander().partoken()));
     section(&mut out, boxes(eqtb));
     section(&mut out, marks(eqtb));
     section(&mut out, hyphenation(engine));
@@ -317,7 +317,7 @@ fn registers(eqtb: &Eqtb) -> Writer {
     w
 }
 
-fn scalars(eqtb: &Eqtb) -> Writer {
+fn scalars(eqtb: &Eqtb, partoken: prelum_input::Cs) -> Writer {
     let mut w = Writer::new();
     for size in MathSize::ALL {
         for family in 0..MATH_FAMILIES {
@@ -331,6 +331,7 @@ fn scalars(eqtb: &Eqtb) -> Writer {
         Interaction::Scroll => 2,
         Interaction::ErrorStop => 3,
     });
+    w.u32(partoken.index());
     w
 }
 
@@ -539,8 +540,12 @@ pub fn load(bytes: &[u8]) -> Result<Interpreter, FormatError> {
     }
     s_registers.finish("registers")?;
 
-    read_scalars(&mut s_scalars, engine.expander_mut().eqtb_mut())?;
+    let partoken = {
+        let (eqtb, lexer) = engine.expander_mut().parts_mut();
+        read_scalars(&mut s_scalars, eqtb, lexer.interner())?
+    };
     s_scalars.finish("scalars")?;
+    engine.expander_mut().set_partoken(partoken);
 
     {
         let (eqtb, lexer) = engine.expander_mut().parts_mut();
@@ -786,7 +791,11 @@ fn read_registers(
     codec::read_codes(r, eqtb, interner)
 }
 
-fn read_scalars(r: &mut Reader<'_>, eqtb: &mut Eqtb) -> Result<(), FormatError> {
+fn read_scalars(
+    r: &mut Reader<'_>,
+    eqtb: &mut Eqtb,
+    interner: &prelum_input::Interner,
+) -> Result<prelum_input::Cs, FormatError> {
     for size in MathSize::ALL {
         for family in 0..MATH_FAMILIES {
             let font = r.u16()?;
@@ -808,7 +817,12 @@ fn read_scalars(r: &mut Reader<'_>, eqtb: &mut Eqtb) -> Result<(), FormatError> 
         }
     };
     eqtb.set_interaction(interaction);
-    Ok(())
+    let partoken = r.u32()?;
+    let cs = interner.cs(partoken).ok_or(FormatError::OutOfRange {
+        what: "the paragraph token",
+        value: partoken,
+    })?;
+    Ok(cs)
 }
 
 fn read_boxes(
