@@ -614,11 +614,13 @@ fn read_macros(r: &mut Reader<'_>, interner: &Interner) -> Result<Vec<Macro>, Fo
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
         let flags = r.u8()?;
-        let param_text = codec::read_tokens(r, interner)?
+        let param_text: std::rc::Rc<[prelum_input::Token]> = codec::read_tokens(r, interner)?
             .into_iter()
             .map(|(token, _)| token)
-            .collect();
-        let body = codec::read_tokens(r, interner)?;
+            .collect::<Vec<_>>()
+            .into();
+        let body: std::rc::Rc<[prelum_input::Spanned]> =
+            codec::read_tokens(r, interner)?.into();
         out.push(Macro {
             param_text,
             body,
