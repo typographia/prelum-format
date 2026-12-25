@@ -37,14 +37,14 @@ pub const MAGIC: &[u8] = b"PRELUMFMT";
 
 /// The layout version.  A change to what a section holds bumps this and
 /// [ENGINE], because a file from another build is not readable.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 18;
 
 /// The identity of the state this module writes.
 ///
 /// Any change to a section -- a field added, a tag renumbered, a table resized
 /// -- MUST change this string.  It is hashed into the header, so a format
 /// written by one build is refused by another instead of being misread.
-const ENGINE: &str = "prelum 0.0.1 format 16";
+const ENGINE: &str = "prelum 0.0.1 format 17";
 
 /// The hash of [ENGINE] and of the primitive table.
 ///
@@ -321,7 +321,7 @@ fn scalars(eqtb: &Eqtb, partoken: prelum_input::Cs) -> Writer {
     let mut w = Writer::new();
     for size in MathSize::ALL {
         for family in 0..MATH_FAMILIES {
-            w.u16(eqtb.math_font(size, u8::try_from(family).expect("16 families")));
+            w.u16(eqtb.math_font(size, u8::try_from(family).expect("256 families")));
         }
     }
     w.u16(eqtb.cur_font());
@@ -801,7 +801,7 @@ fn read_scalars(
     for size in MathSize::ALL {
         for family in 0..MATH_FAMILIES {
             let font = r.u16()?;
-            eqtb.set_math_font(size, u8::try_from(family).expect("16 families"), font, true);
+            eqtb.set_math_font(size, u8::try_from(family).expect("256 families"), font, true);
         }
     }
     let cur = r.u16()?;

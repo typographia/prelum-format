@@ -383,6 +383,7 @@ pub(crate) fn write_node(w: &mut Writer, node: &Node) {
             write_nodes(w, &d.pre);
             write_nodes(w, &d.post);
             write_nodes(w, &d.replace);
+            w.u32(d.replace_count);
         }
         Node::Ligature(l) => {
             w.u8(8);
@@ -534,6 +535,7 @@ pub(crate) fn read_node(r: &mut Reader<'_>, interner: &Interner) -> Result<Node,
             pre: read_nodes(r, interner)?,
             post: read_nodes(r, interner)?,
             replace: read_nodes(r, interner)?,
+            replace_count: r.u32()?,
         })),
         9 => Node::ins(prelum_box::Ins::new(
             r.u8()?,
